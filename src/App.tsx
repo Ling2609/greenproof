@@ -1,10 +1,23 @@
+import { Routes, Route } from "react-router-dom"
+import Navbar from "./components/Navbar"
+import Feature1 from "./pages/Feature1"
+import Feature2 from "./pages/Feature2"
+import Feature3 from "./pages/Feature3"
+import Feature4 from "./pages/Feature4"
+import Feature5 from "./pages/Feature5"
+
 function App() {
   return (
-    <div className="min-h-screen bg-white text-black">
-      {/* supposed to be a homepage */}
-      <h1>GreenProof</h1>
-      <h2>Page Testing</h2>
-    </div>
+    <>
+      <Navbar />
+      <Routes>
+        <Route path="/feature1" element={<Feature1 />} />
+        <Route path="/feature2" element={<Feature2 />} />
+        <Route path="/feature3" element={<Feature3 />} />
+        <Route path="/feature4" element={<Feature4 />} />
+        <Route path="/feature5" element={<Feature5 />} />
+      </Routes>    
+    </>
   )
 }
 
