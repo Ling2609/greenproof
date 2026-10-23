@@ -31,7 +31,6 @@ Install these via the Extensions tab (`⌘+Shift+X` or `Ctrl+Shift+X`):
 | `Sui Move Language Support` | Syntax highlighting for `.move` files |
 
 You can explore more extensions as you need. <br>
-p/s: carol has over 170+ extensions, can ask her 🤫
 
 # ⚙️ Sui Smart Contract Setup
 
