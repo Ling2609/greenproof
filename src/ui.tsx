@@ -1,0 +1,172 @@
+import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
+import { Link, Navigate, useLocation } from 'react-router-dom'
+import { ApiError, message, num, photo, type WallItem } from './api'
+import { useMe } from './me'
+
+export function Title({ children }: { children: string }) {
+  useEffect(() => {
+    document.title = children === 'GreenProof' ? children : `${children} | GreenProof`
+  }, [children])
+  return null
+}
+
+export function Problem({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="rounded-md border-2 border-stop bg-stop-bg px-4 pt-3 pb-2.5 font-semibold text-stop">
+      {children}
+    </p>
+  )
+}
+
+export const Wait = () => (
+  <p className="page text-soft" role="status">
+    Loading…
+  </p>
+)
+
+/** What to show when a page could not load. */
+export function Failed({ error, again }: { error: ApiError; again: () => void }) {
+  return (
+    <div className="page-narrow space-y-4">
+      <Title>{error.status === 404 ? 'Not found' : 'Problem'}</Title>
+      <h1>{error.status === 404 ? "This page doesn't exist" : "This page didn't load"}</h1>
+      <p>{error.status === 404 ? 'The link may be mistyped, or its owner may have removed it.' : error.message}</p>
+      {error.status === 404 ? (
+        <Link className="btn" to="/">Go to the start</Link>
+      ) : (
+        <button className="btn" onClick={again}>Try again</button>
+      )}
+    </div>
+  )
+}
+
+type Common = { label: string; hint?: ReactNode }
+export function Input({ label, hint, ...rest }: Common & InputHTMLAttributes<HTMLInputElement>) {
+  const id = useId()
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1 block font-bold">{label}</label>
+      <input id={id} className="field" aria-describedby={hint ? id + 'h' : undefined} {...rest} />
+      {hint && <p id={id + 'h'} className="mt-1 text-sm text-soft">{hint}</p>}
+    </div>
+  )
+}
+export function Area({ label, hint, ...rest }: Common & TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const id = useId()
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1 block font-bold">{label}</label>
+      <textarea id={id} rows={3} className="field" aria-describedby={hint ? id + 'h' : undefined} {...rest} />
+      {hint && <p id={id + 'h'} className="mt-1 text-sm text-soft">{hint}</p>}
+    </div>
+  )
+}
+
+/** A form that shows its own error and can't be sent twice. */
+export function Form(p: {
+  onSend: (f: FormData) => Promise<unknown>
+  button: string
+  busy?: string
+  children: ReactNode
+  look?: string
+  extra?: ReactNode
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function send(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await p.onSend(new FormData(e.currentTarget))
+    } catch (x) {
+      setError(message(x))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form onSubmit={send} className="space-y-5">
+      {p.children}
+      {error && <Problem>{error}</Problem>}
+      <div className="flex flex-wrap gap-3">
+        <button className={p.look ?? 'btn'} disabled={busy}>{busy ? (p.busy ?? 'Saving…') : p.button}</button>
+        {p.extra}
+      </div>
+    </form>
+  )
+}
+
+/** A button that asks once more, in place, before doing something. */
+export function Confirm(p: { label: string; question: string; yes: string; run: () => Promise<unknown>; look?: string }) {
+  const [asking, setAsking] = useState(false)
+  if (!asking) return <button className={p.look ?? 'btn-quiet'} onClick={() => setAsking(true)}>{p.label}</button>
+  return (
+    <div className="w-full rounded-md bg-mist p-4">
+      <p className="mb-3">{p.question}</p>
+      <Form
+        look="btn-stop"
+        button={p.yes}
+        onSend={async () => {
+          await p.run()
+          setAsking(false)
+        }}
+        extra={<button type="button" className="btn-quiet" onClick={() => setAsking(false)}>Cancel</button>}
+      >
+        {null}
+      </Form>
+    </div>
+  )
+}
+
+export function SignedIn({ children }: { children: ReactNode }) {
+  const { me } = useMe()
+  const at = useLocation()
+  if (me === undefined) return <Wait />
+  if (me === null) return <Navigate to={`/signin?next=${encodeURIComponent(at.pathname)}`} replace />
+  return children
+}
+
+/** The yellow label, on its side. */
+export const Flag = ({ children, big }: { children: ReactNode; big?: boolean }) => (
+  <span className={`flag inline-block bg-tag font-extrabold text-ink ${big ? 'px-5 pt-2.5 pr-9 pb-1.5 text-3xl' : 'px-3 pt-1 pr-6 pb-0.5'}`}>
+    {children}
+  </span>
+)
+
+export function Wall({ items, showDrive }: { items: WallItem[]; showDrive?: boolean }) {
+  return (
+    <ul className="grid grid-cols-2 gap-x-4 gap-y-7 md:grid-cols-3">
+      {items.map((w) => (
+        <li key={w.code}>
+          <Link to={`/p/${w.code}`} className="group block">
+            <div className="relative">
+              <img src={photo(w.code, 'thumb')} alt="" loading="lazy" className="aspect-4/3 w-full rounded-md bg-line object-cover" />
+              <span className="absolute bottom-3 left-0"><Flag>{num(w.amount)} {w.unit}</Flag></span>
+            </div>
+            <p className="mt-2 leading-snug font-bold group-hover:underline">{w.name}</p>
+            {showDrive && <p className="text-sm leading-snug text-soft">{w.drive}</p>}
+          </Link>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function Progress({ total, goal, unit }: { total: number; goal: number | null; unit: string }) {
+  const part = goal ? Math.min(100, (total / goal) * 100) : 0
+  return (
+    <div>
+      <p>
+        <strong className="text-2xl font-extrabold">{num(total)}</strong> {unit}
+        {goal && <span className="text-soft"> of {num(goal)}</span>}
+      </p>
+      {goal && (
+        <div className="mt-1 h-3 rounded-sm bg-line" role="img" aria-label={`${Math.round(part)}% of the goal`}>
+          <div className="h-full rounded-sm bg-leaf-2" style={{ width: `${part}%` }} />
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,20 @@
+name: Contract
+on:
+  push:
+    branches: [main]
+    paths: [sui-contract/**, .github/workflows/contract.yml]
+  pull_request:
+    paths: [sui-contract/**, .github/workflows/contract.yml]
+permissions:
+  contents: read
+env:
+  SUI: testnet-v1.86.1
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL "https://github.com/MystenLabs/sui/releases/download/$SUI/sui-$SUI-ubuntu-x86_64.tgz" | tar xz -C /tmp ./sui
+          /tmp/sui move test --build-env testnet
+        working-directory: sui-contract/greenproof_sui

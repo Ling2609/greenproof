@@ -1,0 +1,451 @@
+use crate::{
+    App,
+    auth::{User, Visitor, forget},
+    error::{Fail, Res, bad, broken, conflict, denied, missing},
+    groups::role,
+    off_thread, photo, record,
+    util::{amount, code, latest_today, now, parse_date, text, tidy_code},
+};
+use axum::{
+    Json,
+    extract::{Multipart, Path, State},
+    http::header,
+    response::IntoResponse,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc};
+
+pub const MAX_UPLOAD: usize = 20 << 20;
+
+fn file(app: &App, code: &str, size: &str) -> PathBuf {
+    app.photos.join(format!("{code}-{size}.jpg"))
+}
+
+pub fn remove_files(app: &App, code: &str) {
+    for size in ["full", "thumb"] {
+        let f = file(app, code, size);
+        if let Err(e) = std::fs::remove_file(&f)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("error: could not delete {}: {e}", f.display());
+        }
+    }
+}
+
+/// What a person fills in, besides the photo.
+pub struct Claim {
+    pub amount: f64,
+    pub note: String,
+    pub done_on: String,
+    pub is_public: bool,
+}
+
+/// Saves a proof that is waiting to be checked.
+pub fn save(app: &App, u: &User, drive: i64, claim: Claim, p: photo::Photo) -> Res<String> {
+    let amount = amount(claim.amount)?;
+    let note = text("The note", &claim.note, 0, 500)?;
+    let done = parse_date(&claim.done_on).ok_or_else(|| bad("Pick the day you did it."))?;
+    if done > latest_today() {
+        return Err(bad("That day hasn't happened yet. Pick the day you did it."));
+    }
+    let db = app.db();
+    let (group, starts, ends): (i64, String, String) = db
+        .query_row(
+            "SELECT group_id, starts_on, ends_on FROM drives WHERE id = ?",
+            [drive],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| missing("Drive"))?;
+    if role(&db, group, Some(u))?.is_none() {
+        return Err(denied("Join this group before sending proof to it."));
+    }
+    if claim.done_on < starts || claim.done_on > ends {
+        return Err(bad(format!(
+            "This drive runs from {starts} to {ends}. Pick a day in between."
+        )));
+    }
+    let again = db
+        .prepare(
+            "SELECT 1 FROM proofs WHERE drive_id = ? AND user_id = ? AND photo_sha = ? AND status IN ('pending','approved')",
+        )?
+        .exists(params![drive, u.id, p.photo_sha])?;
+    if again {
+        return Err(conflict("You already sent this photo to this drive."));
+    }
+    let code = code(12);
+    let put = |size, data: &[u8]| std::fs::write(file(app, &code, size), data);
+    let saved = put("full", &p.full)
+        .and_then(|_| put("thumb", &p.thumb))
+        .map_err(broken)
+        .and_then(|_| {
+            Ok(db.execute(
+                "INSERT INTO proofs (code, drive_id, user_id, person_name, person_salt, amount, note, done_on,
+                   is_public, photo_sha, copy_sha, look, taken_on, sent_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![
+                    code, drive, u.id, u.name, crate::util::token(), amount, note, claim.done_on,
+                    claim.is_public, p.photo_sha, p.copy_sha, format!("{:016x}", p.look), p.taken_on, now()
+                ],
+            )?)
+        });
+    if let Err(e) = saved {
+        remove_files(app, &code);
+        return Err(e);
+    }
+    Ok(code)
+}
+
+pub async fn send(
+    State(app): State<Arc<App>>,
+    u: User,
+    Path(drive): Path<i64>,
+    mut form: Multipart,
+) -> Res<Json<Value>> {
+    app.limit(format!("send {}", u.id), 60, 60)?;
+    let mut claim = Claim {
+        amount: 0.0,
+        note: String::new(),
+        done_on: String::new(),
+        is_public: false,
+    };
+    let mut data = None;
+    let lost = |e: axum::extract::multipart::MultipartError| {
+        if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
+            Fail(
+                e.status(),
+                "That photo is over 20 MB. Choose a smaller one.".into(),
+            )
+        } else {
+            bad("The upload was cut off. Try again.")
+        }
+    };
+    while let Some(f) = form.next_field().await.map_err(lost)? {
+        let name = f.name().unwrap_or_default().to_string();
+        if name == "photo" {
+            data = Some(f.bytes().await.map_err(lost)?);
+            continue;
+        }
+        let v = f.text().await.map_err(lost)?;
+        match name.as_str() {
+            "amount" => claim.amount = v.parse().map_err(|_| bad("The amount must be a number."))?,
+            "note" => claim.note = v,
+            "done_on" => claim.done_on = v,
+            "is_public" => claim.is_public = v == "true",
+            _ => {}
+        }
+    }
+    let data = data
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| bad("Add a photo."))?;
+    let _turn = app.decoding.acquire().await.map_err(broken)?;
+    let app2 = app.clone();
+    let code =
+        off_thread(move || photo::read(&data).and_then(|p| save(&app2, &u, drive, claim, p))).await??;
+    Ok(Json(json!({ "code": code })))
+}
+
+struct Proof {
+    id: i64,
+    code: String,
+    group: i64,
+    user: Option<i64>,
+    status: String,
+}
+
+fn find(c: &Connection, code: &str) -> Res<Proof> {
+    c.query_row(
+        "SELECT p.id, p.code, d.group_id, p.user_id, p.status
+         FROM proofs p JOIN drives d ON d.id = p.drive_id WHERE p.code = ?",
+        [tidy_code(code)],
+        |r| {
+            Ok(Proof {
+                id: r.get(0)?,
+                code: r.get(1)?,
+                group: r.get(2)?,
+                user: r.get(3)?,
+                status: r.get(4)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| missing("Proof"))
+}
+
+/// Unapproved proofs exist only for their owner and the group's organisers.
+fn visible(c: &Connection, code: &str, v: Option<&User>) -> Res<Proof> {
+    let p = find(c, code)?;
+    let theirs = v.is_some_and(|u| p.user == Some(u.id));
+    if matches!(p.status.as_str(), "approved" | "revoked")
+        || theirs
+        || role(c, p.group, v)?.as_deref() == Some("organiser")
+    {
+        Ok(p)
+    } else {
+        Err(missing("Proof"))
+    }
+}
+
+pub async fn show(
+    State(app): State<Arc<App>>,
+    Visitor(v): Visitor,
+    Path(code): Path<String>,
+) -> Res<Json<Value>> {
+    let db = app.db();
+    let p = visible(&db, &code, v.as_ref())?;
+    let mut out = db.query_row(
+        "SELECT p.person_name, p.person_salt, p.amount, d.unit, p.note, p.done_on, p.has_photo, p.photo_sha,
+           p.copy_sha, p.review_note, p.sent_at, p.reviewed_at, d.id, d.title, g.slug, g.name, p.is_public
+         FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id WHERE p.id = ?",
+        [p.id],
+        |r| {
+            Ok(json!({
+                "code": p.code, "status": p.status,
+                "name": r.get::<_, Option<String>>(0)?, "salt": r.get::<_, Option<String>>(1)?,
+                "amount": r.get::<_, f64>(2)?, "unit": r.get::<_, String>(3)?, "note": r.get::<_, String>(4)?,
+                "done_on": r.get::<_, String>(5)?, "has_photo": r.get::<_, bool>(6)?,
+                "photo_sha": r.get::<_, String>(7)?, "copy_sha": r.get::<_, String>(8)?,
+                "review_note": r.get::<_, String>(9)?, "sent_at": r.get::<_, String>(10)?,
+                "reviewed_at": r.get::<_, Option<String>>(11)?,
+                "drive": { "id": r.get::<_, i64>(12)?, "title": r.get::<_, String>(13)? },
+                "group": { "slug": r.get::<_, String>(14)?, "name": r.get::<_, String>(15)? },
+                "is_public": r.get::<_, bool>(16)?,
+            }))
+        },
+    )?;
+    out["yours"] = json!(v.as_ref().is_some_and(|u| p.user == Some(u.id)));
+    out["organiser"] = json!(role(&db, p.group, v.as_ref())?.as_deref() == Some("organiser"));
+    out["ref"] = json!(record::reference(&p.code));
+    Ok(Json(out))
+}
+
+pub async fn picture(
+    State(app): State<Arc<App>>,
+    Visitor(v): Visitor,
+    Path((code, size)): Path<(String, String)>,
+) -> Res<impl IntoResponse> {
+    if size != "full" && size != "thumb" {
+        return Err(missing("Photo"));
+    }
+    let path = {
+        let p = visible(&app.db(), &code, v.as_ref())?;
+        file(&app, &p.code, &size)
+    };
+    let data = off_thread(move || std::fs::read(path))
+        .await?
+        .map_err(|_| missing("Photo"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            // The owner can delete a photo, so nothing in between may keep a copy.
+            (header::CACHE_CONTROL, "private, no-cache"),
+        ],
+        data,
+    ))
+}
+
+pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
+    let list = app
+        .db()
+        .prepare(
+            "SELECT p.code, p.status, p.amount, d.unit, p.done_on, d.title, g.name, p.review_note, p.has_photo, d.id
+             FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
+             WHERE p.user_id = ? ORDER BY p.sent_at DESC, p.id DESC",
+        )?
+        .query_map([u.id], |r| {
+            Ok(json!({
+                "code": r.get::<_, String>(0)?, "status": r.get::<_, String>(1)?, "amount": r.get::<_, f64>(2)?,
+                "unit": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?, "drive": r.get::<_, String>(5)?,
+                "group": r.get::<_, String>(6)?, "review_note": r.get::<_, String>(7)?,
+                "has_photo": r.get::<_, bool>(8)?, "drive_id": r.get::<_, i64>(9)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list.into()))
+}
+
+/// Proofs waiting for this organiser, oldest first, with anything worth a second look.
+pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
+    let db = app.db();
+    let mut out = Vec::new();
+    let mut q = db.prepare(
+        "SELECT p.id, p.code, p.person_name, p.amount, d.unit, p.note, p.done_on, p.taken_on, p.sent_at,
+           d.title, g.name, g.id, p.photo_sha, p.look, p.user_id
+         FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
+         JOIN members m ON m.group_id = g.id AND m.user_id = ?1 AND m.role = 'organiser'
+         WHERE p.status = 'pending' ORDER BY p.sent_at, p.id",
+    )?;
+    let mut rows = q.query([u.id])?;
+    while let Some(r) = rows.next()? {
+        let (id, group): (i64, i64) = (r.get(0)?, r.get(11)?);
+        let (done, taken): (String, Option<String>) = (r.get(6)?, r.get(7)?);
+        let (sha, look): (String, String) = (r.get(12)?, r.get(13)?);
+        let mut notes = Vec::new();
+        if let (Some(t), Some(d)) = (&taken, parse_date(&done))
+            && let Some(t2) = parse_date(t)
+            && (t2 - d).whole_days().abs() > 1
+        {
+            notes.push(json!({ "kind": "date", "taken_on": t }));
+        }
+        // Only this group's own proofs are compared, so nothing leaks between groups.
+        let mut others = db.prepare_cached(
+            "SELECT p.code, p.person_name, p.photo_sha, p.look, d.title FROM proofs p JOIN drives d ON d.id = p.drive_id
+             WHERE d.group_id = ? AND p.id <> ? AND p.has_photo = 1 AND p.status IN ('pending','approved')",
+        )?;
+        let mut o = others.query([group, id])?;
+        while let Some(x) = o.next()? {
+            let same = x.get::<_, String>(2)? == sha;
+            let bits = |s: &str| u64::from_str_radix(s, 16).ok();
+            let alike = match (bits(&look), bits(&x.get::<_, String>(3)?)) {
+                (Some(a), Some(b)) => photo::looks_alike(a, b),
+                _ => false,
+            };
+            if same || alike {
+                notes.push(json!({
+                    "kind": if same { "same" } else { "alike" }, "code": x.get::<_, String>(0)?,
+                    "name": x.get::<_, Option<String>>(1)?, "drive": x.get::<_, String>(4)?,
+                }));
+            }
+        }
+        out.push(json!({
+            "code": r.get::<_, String>(1)?, "name": r.get::<_, Option<String>>(2)?, "amount": r.get::<_, f64>(3)?,
+            "unit": r.get::<_, String>(4)?, "note": r.get::<_, String>(5)?, "done_on": done, "taken_on": taken,
+            "sent_at": r.get::<_, String>(8)?, "drive": r.get::<_, String>(9)?, "group": r.get::<_, String>(10)?,
+            "yours": r.get::<_, Option<i64>>(14)? == Some(u.id), "look_at": notes,
+        }));
+    }
+    Ok(Json(out.into()))
+}
+
+#[derive(Deserialize)]
+pub struct Verdict {
+    #[serde(default)]
+    pub note: String,
+    pub amount: Option<f64>,
+}
+
+/// Approves, rejects or revokes. Approving and revoking also write to the record,
+/// in the same transaction.
+pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res<()> {
+    let note = text(
+        "The reason",
+        &q.note,
+        if verdict == "approve" { 0 } else { 3 },
+        300,
+    )?;
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let p = find(&tx, code)?;
+    if role(&tx, p.group, Some(u))?.as_deref() != Some("organiser") {
+        return Err(missing("Proof"));
+    }
+    if p.user == Some(u.id) && verdict != "revoke" {
+        return Err(denied("You can't check your own proof. Ask another organiser."));
+    }
+    let (from, to) = match verdict {
+        "approve" => ("pending", "approved"),
+        "reject" => ("pending", "rejected"),
+        _ => ("approved", "revoked"),
+    };
+    if p.status != from {
+        return Err(conflict(format!("This proof is already {}.", p.status)));
+    }
+    if let (Some(a), "approve") = (q.amount, verdict) {
+        tx.execute(
+            "UPDATE proofs SET amount = ? WHERE id = ?",
+            params![amount(a)?, p.id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE proofs SET status = ?, review_note = ?, reviewer_id = ?, reviewed_at = ? WHERE id = ?",
+        params![to, note, u.id, now(), p.id],
+    )?;
+    if verdict == "approve" {
+        let facts = tx.query_row(
+            "SELECT g.name, d.title, p.amount, d.unit, p.done_on, p.photo_sha, p.copy_sha, p.person_salt, p.person_name
+             FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id WHERE p.id = ?",
+            [p.id],
+            |r| {
+                Ok(json!({
+                    "group": r.get::<_, String>(0)?, "drive": r.get::<_, String>(1)?,
+                    "amount": r.get::<_, f64>(2)?, "unit": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?,
+                    "photo": r.get::<_, String>(5)?, "copy": r.get::<_, String>(6)?,
+                    "person": record::person(&r.get::<_, String>(7)?, &r.get::<_, String>(8)?),
+                }))
+            },
+        )?;
+        record::append(&tx, "approve", &p.code, facts)?;
+    } else if verdict == "revoke" {
+        record::append(&tx, "revoke", &p.code, json!({}))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub async fn verdict(
+    State(app): State<Arc<App>>,
+    u: User,
+    Path((code, verdict)): Path<(String, String)>,
+    Json(q): Json<Verdict>,
+) -> Res<Json<Value>> {
+    if !["approve", "reject", "revoke"].contains(&verdict.as_str()) {
+        return Err(missing("Page"));
+    }
+    decide(&app, &u, &code, &verdict, q)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The owner takes a proof back. Before approval it simply goes; after, the
+/// photo and name go and the counted amount stays.
+pub async fn withdraw(State(app): State<Arc<App>>, u: User, Path(code): Path<String>) -> Res<Json<Value>> {
+    let db = app.db();
+    let p = find(&db, &code)?;
+    if p.user != Some(u.id) {
+        return Err(missing("Proof"));
+    }
+    if matches!(p.status.as_str(), "pending" | "rejected") {
+        db.execute("DELETE FROM proofs WHERE id = ?", [p.id])?;
+    } else {
+        forget(&db, "id = ?", p.id)?;
+    }
+    remove_files(&app, &p.code);
+    Ok(Json(json!({ "status": p.status })))
+}
+
+#[derive(Deserialize)]
+pub struct Visibility {
+    is_public: bool,
+}
+
+pub async fn set_public(
+    State(app): State<Arc<App>>,
+    u: User,
+    Path(code): Path<String>,
+    Json(q): Json<Visibility>,
+) -> Res<Json<Value>> {
+    let n = app.db().execute(
+        "UPDATE proofs SET is_public = ? WHERE code = ? AND user_id = ? AND has_photo = 1",
+        params![q.is_public, tidy_code(&code), u.id],
+    )?;
+    if n == 0 {
+        Err(missing("Proof"))
+    } else {
+        Ok(Json(json!({ "ok": true })))
+    }
+}
+
+pub async fn public_record(State(app): State<Arc<App>>) -> Res<Json<Value>> {
+    let db = app.db();
+    let anchors = db
+        .prepare("SELECT seq, hash, network, digest, at FROM anchors ORDER BY seq")?
+        .query_map([], |r| {
+            Ok(json!({
+                "seq": r.get::<_, i64>(0)?, "hash": r.get::<_, String>(1)?, "network": r.get::<_, String>(2)?,
+                "digest": r.get::<_, String>(3)?, "at": r.get::<_, String>(4)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "entries": record::all(&db)?, "anchors": anchors })))
+}

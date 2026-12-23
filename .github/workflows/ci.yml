@@ -1,0 +1,37 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: server }
+      - run: cargo fmt --check
+        working-directory: server
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: server
+      - run: cargo test --locked
+        working-directory: server
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: server }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: cargo build --locked --manifest-path server/Cargo.toml
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: test-results, path: test-results }

@@ -1,0 +1,178 @@
+import { useState } from 'react'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { api, useLoad } from '../api'
+import { useMe } from '../me'
+import { Form, Input, Problem, Title, Wait } from '../ui'
+
+/** Only ever sends people to a page on this site. */
+function useNext() {
+  const [q] = useSearchParams()
+  const next = q.get('next') ?? '/'
+  return /^\/(?![/\\])/.test(next) ? next : '/'
+}
+const keep = (next: string) => (next === '/' ? '' : `?next=${encodeURIComponent(next)}`)
+
+export function SignIn() {
+  const { me, refresh } = useMe()
+  const next = useNext()
+  if (me) return <Navigate to={next} replace />
+  return (
+    <div className="page-narrow">
+      <Title>Sign in</Title>
+      <h1>Sign in</h1>
+      <div className="sheet mt-6">
+        <Form
+          button="Sign in"
+          busy="Signing in…"
+          onSend={async (f) => {
+            await api('/signin', 'POST', { email: f.get('email'), password: f.get('password') })
+            await refresh()
+          }}
+        >
+          <Input label="Email" name="email" type="email" autoComplete="email" required />
+          <Input label="Password" name="password" type="password" autoComplete="current-password" required hint="Forgot it? Ask whoever runs this site for a reset link." />
+        </Form>
+      </div>
+      <p className="mt-5">New here? <Link className="link" to={'/signup' + keep(next)}>Create an account</Link></p>
+    </div>
+  )
+}
+
+export function SignUp() {
+  const { me, refresh } = useMe()
+  const next = useNext()
+  if (me) return <Navigate to={next} replace />
+  return (
+    <div className="page-narrow">
+      <Title>Create an account</Title>
+      <h1>Create an account</h1>
+      <div className="sheet mt-6">
+        <Form
+          button="Create account"
+          busy="Creating…"
+          onSend={async (f) => {
+            await api('/signup', 'POST', Object.fromEntries(f))
+            await refresh()
+          }}
+        >
+          <Input label="Name" name="name" autoComplete="name" required maxLength={80} hint="This goes on your certificates, so use the name people know you by." />
+          <Input label="Email" name="email" type="email" autoComplete="email" required hint="Only organisers of groups you join can see it." />
+          <Input label="Password" name="password" type="password" autoComplete="new-password" required minLength={10} hint="At least 10 characters." />
+        </Form>
+      </div>
+      <p className="mt-5">Already have one? <Link className="link" to={'/signin' + keep(next)}>Sign in</Link></p>
+    </div>
+  )
+}
+
+export function Reset() {
+  const { refresh } = useMe()
+  const go = useNavigate()
+  return (
+    <div className="page-narrow">
+      <Title>Choose a new password</Title>
+      <h1>Choose a new password</h1>
+      <div className="sheet mt-6">
+        <Form
+          button="Save password"
+          onSend={async (f) => {
+            await api('/reset', 'POST', { token: location.hash.slice(1), password: f.get('password') })
+            await refresh()
+            go('/', { replace: true })
+          }}
+        >
+          <Input label="New password" name="password" type="password" autoComplete="new-password" required minLength={10} hint="At least 10 characters. You will be signed out everywhere else." />
+        </Form>
+      </div>
+    </div>
+  )
+}
+
+export function Join() {
+  const { code = '' } = useParams()
+  const { me } = useMe()
+  const go = useNavigate()
+  const { data, error } = useLoad<{ slug: string; name: string }>(`/join/${encodeURIComponent(code)}`)
+  if (error) return <div className="page-narrow space-y-5"><Title>Invite</Title><h1>This invite doesn't work</h1><Problem>{error.message}</Problem></div>
+  if (!data || me === undefined) return <Wait />
+  if (me?.groups.some((g) => g.slug === data.slug)) return <Navigate to={`/g/${data.slug}`} replace />
+  const next = '?next=' + encodeURIComponent(`/join/${code}`)
+  return (
+    <div className="page-narrow">
+      <Title>{`Join ${data.name}`}</Title>
+      <h1>Join {data.name}</h1>
+      <div className="sheet mt-6 space-y-5">
+        <p>You'll be able to send photo proof to its drives. Its organisers will see your name and email.</p>
+        {me ? (
+          <Form button="Join" busy="Joining…" onSend={async () => {
+            await api(`/join/${code}`, 'POST', {})
+            go(`/g/${data.slug}`)
+          }}>{null}</Form>
+        ) : (
+          <div className="flex flex-wrap gap-3">
+            <Link className="btn" to={'/signup' + next}>Create an account to join</Link>
+            <Link className="btn-quiet" to={'/signin' + next}>I have an account</Link>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function Account() {
+  const { me, refresh } = useMe()
+  const go = useNavigate()
+  const [saved, setSaved] = useState('')
+  const [round, setRound] = useState(0)
+  if (!me) return <Wait />
+  return (
+    <div className="page-narrow space-y-6">
+      <Title>Account</Title>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1>Account</h1>
+        <button className="btn-quiet" onClick={async () => {
+          await api('/signout', 'POST', {})
+          await refresh()
+          go('/')
+        }}>Sign out</button>
+      </div>
+      <p>Signed in as {me.email}</p>
+      <p role="status" className="font-bold text-leaf-2 empty:hidden">{saved}</p>
+      <section className="sheet">
+        <h2 className="mb-4">Name</h2>
+        <Form button="Save name" onSend={async (f) => {
+          await api('/me', 'PATCH', { name: f.get('name') })
+          await refresh()
+          setSaved('Name saved.')
+        }}>
+          <Input label="Your name" name="name" defaultValue={me.name} autoComplete="name" required maxLength={80} hint="Changes apply to proof you send from now on. Certificates you already have keep the name they were approved with." />
+        </Form>
+      </section>
+      <section className="sheet">
+        <h2 className="mb-4">Password</h2>
+        <Form key={round} button="Change password" onSend={async (f) => {
+          await api('/me', 'PATCH', { current: f.get('current'), password: f.get('password') })
+          setSaved('Password changed. Your other devices are signed out.')
+          setRound(round + 1)
+        }}>
+          <Input label="Current password" name="current" type="password" autoComplete="current-password" required />
+          <Input label="New password" name="password" type="password" autoComplete="new-password" required minLength={10} hint="At least 10 characters." />
+        </Form>
+      </section>
+      <details className="sheet">
+        <summary className="cursor-pointer text-xl font-extrabold">Delete my account</summary>
+        <div className="mt-4 space-y-4">
+          <p>This deletes your account, your photos and your name from every proof, and your certificates stop showing who earned them. Amounts already approved still count in your groups' totals. It can't be undone.</p>
+          <Form look="btn-stop" button="Delete my account" busy="Deleting…" onSend={async (f) => {
+            await api('/me/delete', 'POST', { password: f.get('password') })
+            await refresh()
+            go('/')
+          }}>
+            <Input label="Your password" name="password" type="password" autoComplete="current-password" required />
+          </Form>
+        </div>
+      </details>
+    </div>
+  )
+}
+

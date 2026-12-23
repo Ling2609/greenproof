@@ -1,0 +1,13 @@
+services:
+  greenproof:
+    build: .
+    restart: unless-stopped
+    ports: ["3001:3001"]
+    environment:
+      # The address people type. With https:// here, cookies are only sent over https.
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3001}
+      # Set to 1 only when a proxy such as Caddy or nginx sits in front.
+      TRUST_PROXY: ${TRUST_PROXY:-}
+    volumes: ["data:/data"]
+volumes:
+  data:
