@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
-use greenproof::{App, record, web};
+use greenproof::{App, Settings, backup, mail::Mail, record, web};
 use http_body_util::BodyExt;
 use image::{ImageFormat, Rgb, RgbImage};
 use serde_json::{Value, json};
@@ -45,8 +45,14 @@ const PW: &str = "correct horse battery";
 
 impl Site {
     fn new() -> Self {
+        Self::with(Settings::default())
+    }
+
+    fn with(mut set: Settings) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let app = App::open(dir.path().into(), false, true).unwrap();
+        set.url = "http://green.example".into();
+        set.behind_proxy = true;
+        let app = App::open(dir.path().into(), set).unwrap();
         Site {
             web: web::router(app.clone()),
             app,
@@ -635,4 +641,245 @@ fn sample_data_is_consistent() {
     greenproof::demo::fill(&s.app).unwrap();
     record::check(&record::all(&s.app.db()).unwrap()).unwrap();
     assert!(greenproof::demo::fill(&s.app).is_err(), "never added twice");
+}
+
+/// Accepts one email the way a mail server does and returns it.
+async fn mailbox() -> (Mail, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let on = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mail = Mail::new(
+        &format!("smtp://{}", on.local_addr().unwrap()),
+        "GreenProof <hi@green.example>",
+    )
+    .unwrap();
+    let got = tokio::spawn(async move {
+        let mut s = BufReader::new(on.accept().await.unwrap().0);
+        s.write_all(b"220 hi\r\n").await.unwrap();
+        let (mut all, mut data) = (String::new(), false);
+        loop {
+            let mut line = String::new();
+            s.read_line(&mut line).await.unwrap();
+            all += &line;
+            let say: &[u8] = match line.trim_end() {
+                "." if data => return all,
+                _ if data => continue,
+                "DATA" => {
+                    data = true;
+                    b"354 go\r\n"
+                }
+                _ => b"250 ok\r\n",
+            };
+            s.write_all(say).await.unwrap();
+        }
+    });
+    (mail, got)
+}
+
+#[tokio::test]
+async fn forgotten_passwords_by_email() {
+    let (mail, got) = mailbox().await;
+    let s = Site::with(Settings {
+        mail: Some(mail),
+        ..Default::default()
+    });
+    s.account("Wei").await;
+    // The answer never says whether there is an account.
+    let unknown = s
+        .post("", "/forgot", json!({"email": "nobody@example.com"}))
+        .await
+        .ok();
+    assert_eq!(
+        unknown,
+        s.post("", "/forgot", json!({"email": "Wei@example.com"}))
+            .await
+            .ok()
+    );
+    let text = got.await.unwrap().replace("=\r\n", ""); // undo the line wrapping
+    assert!(text.contains("RCPT TO:<wei@example.com>"), "{text}");
+    let token = text.split("http://green.example/reset#").nth(1).unwrap()[..64].to_string();
+    s.post("", "/reset", json!({"token": token, "password": "something new"}))
+        .await
+        .ok();
+    s.post(
+        "",
+        "/signin",
+        json!({"email": "wei@example.com", "password": "something new"}),
+    )
+    .await
+    .ok();
+    for _ in 0..2 {
+        s.post("", "/forgot", json!({"email": "wei@example.com"}))
+            .await
+            .ok();
+    }
+    s.post("", "/forgot", json!({"email": "wei@example.com"}))
+        .await
+        .fails(429, "Too many");
+
+    let plain = Site::new();
+    plain
+        .post("", "/forgot", json!({"email": "wei@example.com"}))
+        .await
+        .fails(400, "doesn't send email");
+}
+
+#[tokio::test]
+async fn invite_only_sites() {
+    let s = Site::with(Settings {
+        invite_only: true,
+        ..Default::default()
+    });
+    let (owner, new) = (
+        s.account("Nadia").await,
+        |invite: Value| json!({"name": "Wei", "email": "wei@example.com", "password": PW, "invite": invite}),
+    );
+    s.post(&owner, "/groups", json!({"name": "Kelab", "about": ""}))
+        .await
+        .ok();
+    s.post("", "/signup", new(json!("")))
+        .await
+        .fails(403, "invite link");
+    s.post("", "/signup", new(json!("WRONGCODE1")))
+        .await
+        .fails(403, "invite link");
+    let code = s.get(&owner, "/groups/kelab").await.ok()["join_code"].clone();
+    let wei = s.post("", "/signup", new(code)).await.cookie.unwrap();
+    s.post(&wei, "/groups", json!({"name": "Mine", "about": ""}))
+        .await
+        .fails(403, "only organisers");
+    s.post(&owner, "/groups", json!({"name": "Second", "about": ""}))
+        .await
+        .ok();
+}
+
+#[tokio::test]
+async fn deleting_drives_and_groups() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let spare = s.post(&org, "/groups/kelab-hijau/drives", drive()).await.ok()["id"]
+        .as_i64()
+        .unwrap();
+    s.sent(&mem, spare, &jpg(2)).await;
+    let c = s.sent(&mem, d, &jpg(1)).await;
+    s.post(&org, &format!("/proofs/{c}/approve"), json!({}))
+        .await
+        .ok();
+
+    s.call(&mem, "DELETE", &format!("/drives/{spare}"), json!({}))
+        .await
+        .fails(403, "Only organisers");
+    s.call(&org, "DELETE", &format!("/drives/{d}"), json!({}))
+        .await
+        .fails(409, "can't be deleted");
+    s.call(&org, "DELETE", &format!("/drives/{spare}"), json!({}))
+        .await
+        .ok();
+    assert_eq!(
+        std::fs::read_dir(&s.app.photos).unwrap().count(),
+        2,
+        "only the approved photo is left"
+    );
+
+    let g = "/groups/kelab-hijau";
+    s.call(&mem, "DELETE", g, json!({"name": "Kelab Hijau"}))
+        .await
+        .fails(403, "Only organisers");
+    s.call(&org, "DELETE", g, json!({"name": "kelab"}))
+        .await
+        .fails(400, "exactly");
+    s.call(&org, "DELETE", g, json!({"name": "Kelab Hijau"}))
+        .await
+        .ok();
+    s.get(&org, g).await.fails(404, "not found");
+    s.get("", &format!("/proofs/{c}")).await.fails(404, "not found");
+    assert_eq!(std::fs::read_dir(&s.app.photos).unwrap().count(), 0);
+    let kept = record::all(&s.app.db()).unwrap();
+    assert_eq!(kept.len(), 1);
+    record::check(&kept).unwrap();
+}
+
+#[tokio::test]
+async fn a_backup_can_be_restored() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let gone = s.sent(&mem, d, &jpg(1)).await;
+    let kept = s.sent(&mem, d, &jpg(2)).await;
+    s.post(&org, &format!("/proofs/{kept}/approve"), json!({}))
+        .await
+        .ok();
+    let to = tempfile::tempdir().unwrap();
+    backup::run(&s.app, to.path()).unwrap();
+    s.call(&mem, "DELETE", &format!("/proofs/{gone}"), json!({}))
+        .await
+        .ok();
+    backup::run(&s.app, to.path()).unwrap();
+
+    let photos = std::fs::read_dir(to.path().join("photos")).unwrap().count();
+    assert_eq!(photos, 2, "photos people deleted leave the backup too");
+    let app = App::open(to.path().into(), Settings::default()).unwrap();
+    let restored = Site {
+        web: web::router(app.clone()),
+        app,
+        _dir: to,
+    };
+    assert_eq!(
+        restored.get("", &format!("/proofs/{kept}")).await.ok()["name"],
+        "Wei"
+    );
+    assert_eq!(
+        restored
+            .get("", &format!("/proofs/{kept}/photo/full"))
+            .await
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn stays_quick_with_thousands_of_proofs() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let code = s.sent(&mem, d, &jpg(1)).await;
+    s.post(&org, &format!("/proofs/{code}/approve"), json!({}))
+        .await
+        .ok();
+    {
+        let mut db = s.app.db();
+        let tx = db.transaction().unwrap();
+        for i in 0..5000 {
+            let c = format!("TEST{i:08}");
+            let waiting = i >= 4900;
+            tx.execute(
+                "INSERT INTO proofs (code, drive_id, user_id, person_name, person_salt, amount, note, done_on, is_public,
+                   photo_sha, copy_sha, look, status, sent_at, reviewed_at)
+                 VALUES (?1, ?2, 2, 'Wei', 's', 1, '', '2025-06-01', 1, ?1, ?1, ?3, ?4, '2025-06-01T00:00:00Z', '2025-06-01T00:00:00Z')",
+                rusqlite::params![c, d, &greenproof::util::sha256(c.as_bytes())[..16], if waiting { "pending" } else { "approved" }],
+            )
+            .unwrap();
+            if !waiting {
+                record::append(&tx, "approve", &c, json!({"amount": 1.0, "unit": "trees"})).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    for path in [
+        "/me",
+        "/review",
+        "/my/proofs",
+        "/groups/kelab-hijau",
+        &format!("/proofs/{code}"),
+        &format!("/proofs/{code}/record"),
+        "/record",
+    ] {
+        let t = std::time::Instant::now();
+        let r = s.get(&org, path).await;
+        assert_eq!(r.status, 200);
+        println!("{path}: {:?}, {} KB", t.elapsed(), r.bytes.len() / 1024);
+        assert!(t.elapsed().as_millis() < 1500, "{path} took {:?}", t.elapsed());
+    }
+    let near = s.get("", &format!("/proofs/{code}/record")).await.ok();
+    assert_eq!(
+        (near["entries"].as_array().unwrap().len(), &near["total"]),
+        (201, &json!(4901))
+    );
 }

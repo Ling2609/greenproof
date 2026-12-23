@@ -12,6 +12,7 @@ export default function Privacy() {
       </section>
       <section className="space-y-2">
         <h2>Your photos</h2>
+        <p>Proof you send without a connection waits on your own device until it can be sent. Pages you opened are also kept there so they work offline, until you sign out.</p>
         <p>The file you send is not kept. GreenProof saves a smaller copy without its location and camera details, the date the photo says it was taken, and a fingerprint of the file so you can prove later that the original is yours.</p>
         <p>Before approval, only you and your group's organisers can see a photo. After approval, anyone you give the link to can. It shows on the group's public page only if you say so.</p>
       </section>

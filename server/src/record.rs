@@ -61,9 +61,9 @@ pub fn append(c: &Connection, kind: &str, code: &str, facts: Value) -> rusqlite:
     Ok(seq)
 }
 
-pub fn all(c: &Connection) -> rusqlite::Result<Vec<Entry>> {
-    c.prepare("SELECT seq, prev, body, hash FROM record ORDER BY seq")?
-        .query_map([], |r| {
+fn list(c: &Connection, rest: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Entry>> {
+    c.prepare(&format!("SELECT seq, prev, body, hash FROM record {rest}"))?
+        .query_map(p, |r| {
             Ok(Entry {
                 seq: r.get(0)?,
                 prev: r.get(1)?,
@@ -72,6 +72,19 @@ pub fn all(c: &Connection) -> rusqlite::Result<Vec<Entry>> {
             })
         })?
         .collect()
+}
+
+pub fn all(c: &Connection) -> rusqlite::Result<Vec<Entry>> {
+    list(c, "ORDER BY seq", [])
+}
+
+/// Every entry about one proof: its approval, then its withdrawal if there was one.
+pub fn about(c: &Connection, reference: &str) -> rusqlite::Result<Vec<Entry>> {
+    list(c, "WHERE ref = ? ORDER BY seq", [reference])
+}
+
+pub fn from(c: &Connection, seq: i64, max: i64) -> rusqlite::Result<Vec<Entry>> {
+    list(c, "WHERE seq >= ? ORDER BY seq LIMIT ?", [seq, max])
 }
 
 /// Recomputes every hash. Returns the first entry that does not add up.

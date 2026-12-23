@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import { signIn } from './helpers'
 
-const open = ['/', '/signin', '/signup', '/g/kelab-alam-hijau', '/d/1', '/record', '/privacy', '/nope']
+const open = ['/', '/signin', '/signup', '/forgot', '/g/kelab-alam-hijau', '/d/1', '/record', '/privacy', '/nope']
 const signedIn = ['/', '/account', '/groups/new', '/review', '/g/kelab-alam-hijau', '/g/kelab-alam-hijau/new-drive', '/d/1/edit', '/d/1/send']
 
 for (const [name, paths, who] of [

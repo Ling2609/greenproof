@@ -89,7 +89,7 @@ impl FromRequestParts<Arc<App>> for Caller {
             .map(|c| c.0.ip().to_string());
         // Only the last address was added by our own proxy; the rest is whatever
         // the caller claimed.
-        let forwarded = app.behind_proxy.then(|| {
+        let forwarded = app.set.behind_proxy.then(|| {
             let v = p.headers.get_all("x-forwarded-for").iter().next_back()?;
             Some(v.to_str().ok()?.rsplit(',').next()?.trim().to_string())
         });
@@ -142,7 +142,7 @@ fn start_session(app: &App, user: i64) -> Res<SetCookie> {
 }
 
 fn set_cookie(app: &App, value: &str, age: i64) -> SetCookie {
-    let secure = if app.https { "; Secure" } else { "" };
+    let secure = if app.set.https() { "; Secure" } else { "" };
     AppendHeaders([(
         header::SET_COOKIE,
         format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"),
@@ -154,6 +154,8 @@ pub struct SignUp {
     name: String,
     email: String,
     password: String,
+    #[serde(default)]
+    invite: String,
 }
 
 pub async fn sign_up(
@@ -165,6 +167,14 @@ pub async fn sign_up(
     let name = text("Your name", &q.name, 1, 80)?;
     let email = good_email(&q.email)?;
     good_password(&q.password)?;
+    if app.set.invite_only {
+        let db = app.db();
+        // The very first account belongs to whoever set the site up.
+        let first = !db.prepare("SELECT 1 FROM users")?.exists([])?;
+        if !first && crate::groups::invited(&db, &q.invite).is_err() {
+            return Err(denied("You need an invite link from a group to sign up here."));
+        }
+    }
     let hash = off_thread(move || hash_password(&q.password)).await??;
     let id = {
         let db = app.db();
@@ -356,6 +366,8 @@ pub fn forget(c: &Connection, which: &str, id: i64) -> rusqlite::Result<usize> {
 pub fn make_reset(app: &App, email: &str) -> Result<String, String> {
     let db = app.db();
     let t = token();
+    db.execute("DELETE FROM resets WHERE expires_at <= ?", [now()])
+        .map_err(|e| e.to_string())?;
     let n = db
         .execute(
             "INSERT INTO resets SELECT ?, id, ? FROM users WHERE email = ?",
@@ -371,6 +383,46 @@ pub fn make_reset(app: &App, email: &str) -> Result<String, String> {
     } else {
         Ok(t)
     }
+}
+
+/// What the pages need to know about how this site is set up.
+pub async fn site_info(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(json!({ "mail": app.set.mail.is_some(), "invite_only": app.set.invite_only }))
+}
+
+#[derive(Deserialize)]
+pub struct Forgot {
+    email: String,
+}
+
+/// Answers the same way, and as fast, whether or not the account exists.
+pub async fn forgot(
+    State(app): State<Arc<App>>,
+    Caller(ip): Caller,
+    Json(q): Json<Forgot>,
+) -> Res<Json<Value>> {
+    let Some(mail) = app.set.mail.clone() else {
+        return Err(bad(
+            "This site doesn't send email. Ask whoever runs it for a reset link.",
+        ));
+    };
+    let email = good_email(&q.email)?;
+    app.limit(format!("forgot {ip}"), 10, 60)?;
+    app.limit(format!("forgot {}", sha256(email.as_bytes())), 3, 60)?;
+    if let Ok(t) = make_reset(&app, &email) {
+        let text = format!(
+            "Someone asked to reset the GreenProof password for this address.\n\n\
+             Choose a new one here within 24 hours:\n{}/reset#{t}\n\n\
+             If it wasn't you, ignore this email. Your password stays the same.\n",
+            app.set.url
+        );
+        tokio::spawn(async move {
+            if let Err(e) = mail.send(&email, "Reset your GreenProof password", text).await {
+                eprintln!("error: could not send a reset email: {e}");
+            }
+        });
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

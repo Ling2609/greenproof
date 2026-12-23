@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, useLoad } from '../api'
+import { api, useLoad, type Site } from '../api'
 import { useMe } from '../me'
+import { clearSaved } from '../outbox'
 import { Form, Input, Problem, Title, Wait } from '../ui'
 
 /** Only ever sends people to a page on this site. */
@@ -15,6 +16,7 @@ const keep = (next: string) => (next === '/' ? '' : `?next=${encodeURIComponent(
 export function SignIn() {
   const { me, refresh } = useMe()
   const next = useNext()
+  const { data: site } = useLoad<Site>('/site')
   if (me) return <Navigate to={next} replace />
   return (
     <div className="page-narrow">
@@ -30,8 +32,9 @@ export function SignIn() {
           }}
         >
           <Input label="Email" name="email" type="email" autoComplete="email" required />
-          <Input label="Password" name="password" type="password" autoComplete="current-password" required hint="Forgot it? Ask whoever runs this site for a reset link." />
+          <Input label="Password" name="password" type="password" autoComplete="current-password" required />
         </Form>
+        {site && <p className="mt-4">{site.mail ? <Link className="link" to="/forgot">Forgot your password?</Link> : 'Forgot your password? Ask whoever runs this site for a reset link.'}</p>}
       </div>
       <p className="mt-5">New here? <Link className="link" to={'/signup' + keep(next)}>Create an account</Link></p>
     </div>
@@ -41,17 +44,19 @@ export function SignIn() {
 export function SignUp() {
   const { me, refresh } = useMe()
   const next = useNext()
+  const { data: site } = useLoad<Site>('/site')
   if (me) return <Navigate to={next} replace />
   return (
     <div className="page-narrow">
       <Title>Create an account</Title>
       <h1>Create an account</h1>
       <div className="sheet mt-6">
+        {site?.invite_only && !next.startsWith('/join/') && <p className="mb-5 font-bold">You need an invite link from a group to sign up here. Open the link, then create your account.</p>}
         <Form
           button="Create account"
           busy="Creating…"
           onSend={async (f) => {
-            await api('/signup', 'POST', Object.fromEntries(f))
+            await api('/signup', 'POST', { ...Object.fromEntries(f), invite: next.match(/^\/join\/(\w+)$/)?.[1] ?? '' })
             await refresh()
           }}
         >
@@ -61,6 +66,28 @@ export function SignUp() {
         </Form>
       </div>
       <p className="mt-5">Already have one? <Link className="link" to={'/signin' + keep(next)}>Sign in</Link></p>
+    </div>
+  )
+}
+
+export function Forgot() {
+  const [sent, setSent] = useState('')
+  return (
+    <div className="page-narrow">
+      <Title>Forgot your password</Title>
+      <h1>{sent ? 'Check your email' : 'Forgot your password'}</h1>
+      {sent ? (
+        <p className="mt-4" role="status">If {sent} has an account, a link to choose a new password is on its way. It works for 24 hours. Look in your spam folder if it isn't there in a few minutes.</p>
+      ) : (
+        <div className="sheet mt-6">
+          <Form button="Send me a link" busy="Sending…" onSend={async (f) => {
+            await api('/forgot', 'POST', { email: f.get('email') })
+            setSent(String(f.get('email')))
+          }}>
+            <Input label="Email" name="email" type="email" autoComplete="email" required />
+          </Form>
+        </div>
+      )}
     </div>
   )
 }
@@ -132,6 +159,7 @@ export function Account() {
         <h1>Account</h1>
         <button className="btn-quiet" onClick={async () => {
           await api('/signout', 'POST', {})
+          await clearSaved()
           await refresh()
           go('/')
         }}>Sign out</button>
@@ -165,6 +193,7 @@ export function Account() {
           <p>This deletes your account, your photos and your name from every proof, and your certificates stop showing who earned them. Amounts already approved still count in your groups' totals. It can't be undone.</p>
           <Form look="btn-stop" button="Delete my account" busy="Deleting…" onSend={async (f) => {
             await api('/me/delete', 'POST', { password: f.get('password') })
+            await clearSaved()
             await refresh()
             go('/')
           }}>

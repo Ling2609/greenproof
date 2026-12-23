@@ -105,6 +105,7 @@ function Leave({ g }: { g: Group }) {
 }
 
 function Manage({ g, again }: { g: Group; again: () => Promise<void> }) {
+  const go = useNavigate()
   const [copied, setCopied] = useState(false)
   const invite = `${location.origin}/join/${g.join_code}`
   const organisers = g.members!.filter((m) => m.role === 'organiser').length
@@ -145,6 +146,18 @@ function Manage({ g, again }: { g: Group; again: () => Promise<void> }) {
             await api(`/groups/${g.slug}`, 'PATCH', Object.fromEntries(f))
             await again()
           }}><Fields g={g} /></Form>
+        </div>
+      </details>
+      <details className="sheet">
+        <summary className="cursor-pointer text-lg font-extrabold">Delete this group</summary>
+        <div className="mt-4 space-y-4">
+          <p>This deletes every drive, proof and photo in it, including certificates people have already shared. The public record keeps its entries. It can't be undone, so download the spreadsheet first if you need the numbers.</p>
+          <Form look="btn-stop" button="Delete this group" busy="Deleting…" onSend={async (f) => {
+            await api(`/groups/${g.slug}`, 'DELETE', { name: f.get('confirm') })
+            go('/')
+          }}>
+            <Input label={`Type ${g.name} to confirm`} name="confirm" required autoComplete="off" />
+          </Form>
         </div>
       </details>
     </section>

@@ -1,8 +1,9 @@
 import { useEffect, useState, type DragEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, day, today, useLoad, type Drive, type DrivePage as Page } from '../api'
+import { api, day, today, unreachable, useLoad, type Drive, type DrivePage as Page } from '../api'
 import { useMe } from '../me'
-import { Area, Failed, Form, Input, Problem, Progress, Title, Wait, Wall } from '../ui'
+import { keep } from '../outbox'
+import { Area, Confirm, Failed, Form, Input, Problem, Progress, Title, Wait, Wall } from '../ui'
 
 export function DrivePage() {
   const { id } = useParams()
@@ -86,6 +87,14 @@ export function EditDrive() {
           go(`/d/${id}`)
         }}><Fields d={d} /></Form>
       </div>
+      {d.proofs === 0 && (
+        <div className="mt-6">
+          <Confirm look="btn-stop" label="Delete drive" question="This also deletes any proof that is waiting to be checked. It can't be undone." yes="Delete drive" run={async () => {
+            await api(`/drives/${id}`, 'DELETE')
+            go(`/g/${d.group.slug}`)
+          }} />
+        </div>
+      )}
     </div>
   )
 }
@@ -121,8 +130,14 @@ export function SendProof() {
           for (const k of ['amount', 'done_on', 'note']) body.set(k, f.get(k)!)
           body.set('is_public', String(f.get('is_public') === 'on'))
           body.set('photo', file)
-          const { code } = await api<{ code: string }>(`/drives/${id}/proofs`, 'POST', body)
-          go(`/p/${code}`)
+          try {
+            const { code } = await api<{ code: string }>(`/drives/${id}/proofs`, 'POST', body)
+            go(`/p/${code}`)
+          } catch (e) {
+            if (!unreachable(e)) throw e
+            await keep(me!.email, d, body, file)
+            go('/')
+          }
         }}>
           <PhotoPicker file={file} onPick={setFile} />
           <div className="grid gap-5 sm:grid-cols-2">

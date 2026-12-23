@@ -32,6 +32,9 @@ command after changing the server.
    photos whose stored date doesn't fit. The organiser can correct the amount, approve, or reject with a reason.
 5. Approving writes an entry to the **public record**.
 
+No signal at the site? The website opens without a connection once someone has signed in on that phone, and proof waits
+there until it can be sent.
+
 ### What "verified" means
 
 An organiser looked at the photo and approved it, and nothing has changed since. GreenProof can't know whether a photo
@@ -46,30 +49,43 @@ entry before it.
 
 ## Run it for real
 
+You need a server with [Docker](https://docs.docker.com/engine/install/), ports 80 and 443 open, and a domain name that
+points to it. Then put your domain in a file called `.env`:
+
 ```sh
-PUBLIC_URL=https://green.example.org TRUST_PROXY=1 docker compose up -d --build
+DOMAIN=green.example.org
 ```
 
-Put a proxy that handles https in front, such as [Caddy](https://caddyserver.com):
+and start it:
 
-```
-green.example.org {
-    reverse_proxy localhost:3001
-}
+```sh
+docker compose up -d --build
 ```
 
-https is required, because browsers only allow the in-page checks there. Set `TRUST_PROXY=1` only when there is a proxy,
-and don't leave port 3001 open to the internet beside it.
+[Caddy](https://caddyserver.com) gets the https certificate and renews it. Open your domain and create the first account.
+
+These are optional, in the same `.env` file:
+
+| Setting | What it does |
+| --- | --- |
+| `SIGNUPS=invited` | New people need a group's invite link, and only organisers can start more groups. Good for a single club |
+| `SMTP_URL`, `MAIL_FROM` | Lets people reset a forgotten password by email. See `.env.example` |
+
+### Looking after it
+
+Put `docker compose exec greenproof` in front of these.
 
 | Command | What it does |
 | --- | --- |
-| `greenproof` | Starts the website |
-| `greenproof reset-link EMAIL` | Makes a one-day link for someone who forgot their password. The site sends no email |
+| `greenproof backup /data/backup` | Copies the database and photos while the site runs. Then `docker compose cp greenproof:/data/backup .` brings the copy out. To restore, use that folder as `DATA_DIR` |
+| `greenproof reset-link EMAIL` | Makes a one-day password link to pass on yourself |
+| `greenproof test-mail EMAIL` | Checks the mail settings |
+| `greenproof remove-photo CODE` | Takes down one proof's photo and name |
+| `greenproof remove-group SLUG` | Deletes a group with everything in it |
 | `greenproof check [FILE]` | Checks the record, or a downloaded copy of it |
-| `greenproof backup FILE` | Copies the database while the site is running. Copy the `photos` folder too |
 | `greenproof anchor` | Timestamps the record on Sui |
 
-With Docker, put `docker compose exec greenproof` in front. Settings are listed by `greenproof help`.
+To update, run `git pull` and `docker compose up -d --build`. The database upgrades itself; make a backup first.
 
 ## Timestamp the record on Sui
 

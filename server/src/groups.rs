@@ -77,6 +77,14 @@ pub async fn create(State(app): State<Arc<App>>, u: User, Json(q): Json<GroupFor
     let name = text("The group's name", &q.name, 2, 80)?;
     let about = text("The description", &q.about, 0, 600)?;
     let mut db = app.db();
+    if app.set.invite_only
+        && db.prepare("SELECT 1 FROM groups")?.exists([])?
+        && !db
+            .prepare("SELECT 1 FROM members WHERE user_id = ? AND role = 'organiser'")?
+            .exists([u.id])?
+    {
+        return Err(denied("On this site only organisers can start new groups."));
+    }
     let tx = db.transaction()?;
     let slug = slug_for(&tx, &name)?;
     tx.execute(
@@ -197,7 +205,7 @@ pub async fn new_join_code(
     Ok(Json(json!({ "join_code": c })))
 }
 
-fn invited(c: &Connection, code: &str) -> Res<(i64, String, String)> {
+pub fn invited(c: &Connection, code: &str) -> Res<(i64, String, String)> {
     c.query_row(
         "SELECT id, slug, name FROM groups WHERE join_code = ?",
         [tidy_code(code)],
@@ -375,6 +383,76 @@ pub async fn edit_drive(
         params![q.title, q.about, q.unit, q.goal, q.starts_on, q.ends_on, id],
     )?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Removes a drive nobody has been approved for. Once there are certificates, it stays.
+pub async fn remove_drive(State(app): State<Arc<App>>, u: User, Path(id): Path<i64>) -> Res<Json<Value>> {
+    let codes = {
+        let db = app.db();
+        let group: i64 = db
+            .query_row("SELECT group_id FROM drives WHERE id = ?", [id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| missing("Drive"))?;
+        if role(&db, group, Some(&u))?.as_deref() != Some("organiser") {
+            return Err(denied("Only organisers of this group can do that."));
+        }
+        if db
+            .prepare("SELECT 1 FROM proofs WHERE drive_id = ? AND status IN ('approved','revoked')")?
+            .exists([id])?
+        {
+            return Err(conflict(
+                "People already have approved proof in this drive, so it can't be deleted. Change its last day to close it.",
+            ));
+        }
+        let codes = codes(&db, "drive_id = ?", id)?;
+        db.execute("DELETE FROM drives WHERE id = ?", [id])?;
+        codes
+    };
+    codes.iter().for_each(|c| crate::proofs::remove_files(&app, c));
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn codes(c: &Connection, which: &str, id: i64) -> rusqlite::Result<Vec<String>> {
+    c.prepare(&format!("SELECT code FROM proofs WHERE {which}"))?
+        .query_map([id], |r| r.get(0))?
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct Removal {
+    name: String,
+}
+
+pub async fn remove(
+    State(app): State<Arc<App>>,
+    u: User,
+    Path(slug): Path<String>,
+    Json(q): Json<Removal>,
+) -> Res<Json<Value>> {
+    {
+        let db = app.db();
+        let id = organised(&db, &slug, &u)?;
+        let name: String = db.query_row("SELECT name FROM groups WHERE id = ?", [id], |r| r.get(0))?;
+        if q.name.trim() != name {
+            return Err(bad(format!("Type the group's name exactly: {name}")));
+        }
+    }
+    erase(&app, &slug)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Deletes a group with its drives, proofs and photos. Its entries in the
+/// record stay, because the record is append-only.
+pub fn erase(app: &App, slug: &str) -> Res<()> {
+    let codes = {
+        let db = app.db();
+        let id = find(&db, slug)?;
+        let codes = codes(&db, "drive_id IN (SELECT id FROM drives WHERE group_id = ?)", id)?;
+        db.execute("DELETE FROM groups WHERE id = ?", [id])?;
+        codes
+    };
+    codes.iter().for_each(|c| crate::proofs::remove_files(app, c));
+    Ok(())
 }
 
 pub async fn show_drive(

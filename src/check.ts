@@ -1,4 +1,4 @@
-import type { Anchor, Entry, Proof, RecordCopy } from './api'
+import type { Anchor, Entry, Proof, RecordCopy, RecordPart } from './api'
 
 /** Hashing in the browser only works on https (or localhost). */
 export const canCheck = () => !!globalThis.crypto?.subtle
@@ -23,14 +23,21 @@ export type Facts = {
 }
 export const facts = (e: Entry) => JSON.parse(e.body) as Facts
 
-/** Recomputes every hash here in the browser. Returns what is wrong, or null. */
-export async function checkRecord({ entries, anchors }: RecordCopy): Promise<string | null> {
-  let prev = '0'.repeat(64)
+/** Recomputes the hashes of entries in a row. Returns what is wrong, or null. */
+async function checkRow(entries: Entry[], first: number, prev: string): Promise<string | null> {
   for (const [i, e] of entries.entries()) {
-    if (e.seq !== i + 1 || facts(e).seq !== i + 1) return `Entry ${i + 1} is missing or out of order.`
-    if (e.prev !== prev || (await sha256(`${prev}\n${e.body}`)) !== e.hash) return `Entry ${i + 1} has been changed.`
+    const seq = first + i
+    if (e.seq !== seq || facts(e).seq !== seq) return `Entry ${seq} is missing or out of order.`
+    if (e.prev !== prev || (await sha256(`${prev}\n${e.body}`)) !== e.hash) return `Entry ${seq} has been changed.`
     prev = e.hash
   }
+  return null
+}
+
+/** Recomputes the whole record here in the browser. */
+export async function checkRecord({ entries, anchors }: RecordCopy): Promise<string | null> {
+  const wrong = await checkRow(entries, 1, '0'.repeat(64))
+  if (wrong) return wrong
   const off = anchors.find((a: Anchor) => entries[a.seq - 1]?.hash !== a.hash)
   return off ? `Entry ${off.seq} does not match its timestamp.` : null
 }
@@ -38,16 +45,24 @@ export async function checkRecord({ entries, anchors }: RecordCopy): Promise<str
 export type Line = { ok: boolean; text: string }
 
 /** Compares a proof's page with what the record says about it. */
-export async function checkProof(p: Proof, copy: RecordCopy, photo: ArrayBuffer | null) {
-  const broken = await checkRecord(copy)
-  const about = copy.entries.map(facts).filter((f) => f.ref === p.ref)
+export async function checkProof(p: Proof, part: RecordPart, photo: ArrayBuffer | null) {
+  const about = part.about.map(facts).filter((f) => f.ref === p.ref)
   const f = about.find((x) => x.kind === 'approve')
+  if (!f) return { lines: [{ ok: false, text: 'This proof is not in the public record.' }], entry: null }
+  const own = part.entries.find((e) => e.seq === f.seq)
+  const after = part.entries.length - 1
+  const broken =
+    own?.body === part.about.find((e) => e.seq === f.seq)?.body
+      ? await checkRow(part.entries, f.seq, part.entries[0]?.prev)
+      : `Entry ${f.seq} has been changed.`
   const lines: Line[] = [
     broken
       ? { ok: false, text: broken }
-      : { ok: true, text: `All ${copy.entries.length} entries in the public record are intact.` },
+      : {
+          ok: true,
+          text: `Entry ${f.seq} in the public record is intact${after > 0 ? `, and so ${after === 1 ? 'is the one' : `are the ${after}`} after it` : ''}.`,
+        },
   ]
-  if (!f) return { lines: [...lines, { ok: false, text: 'This proof is not in the public record.' }], entry: null }
   const same = f.amount === p.amount && f.unit === p.unit && f.done_on === p.done_on
   lines.push({
     ok: same,

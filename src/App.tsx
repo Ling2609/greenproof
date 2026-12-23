@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { api, ApiError, type Me } from './api'
 import { MeContext } from './me'
+import { Offline } from './Offline'
 import { Failed, SignedIn } from './ui'
 import Home from './pages/Home'
-import { Account, Join, Reset, SignIn, SignUp } from './pages/Account'
+import { Account, Forgot, Join, Reset, SignIn, SignUp } from './pages/Account'
 import { GroupPage, NewGroup } from './pages/Group'
 import { DrivePage, EditDrive, NewDrive, SendProof } from './pages/Drive'
 import Review from './pages/Review'
@@ -63,11 +64,13 @@ export default function App() {
             {me === null && <NavLink to="/signin" className={tab}>Sign in</NavLink>}
           </nav>
         </header>
+        <Offline />
         <main id="main" className="grow">
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/signin" element={<SignIn />} />
             <Route path="/signup" element={<SignUp />} />
+            <Route path="/forgot" element={<Forgot />} />
             <Route path="/reset" element={<Reset />} />
             <Route path="/join/:code" element={<Join />} />
             <Route path="/account" element={<SignedIn><Account /></SignedIn>} />

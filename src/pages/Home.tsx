@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { day, num, photo, useLoad, type MyProof } from '../api'
 import { useMe } from '../me'
+import { Outbox } from '../Offline'
 import { Failed, Title, Wait } from '../ui'
 
 export default function Home() {
@@ -94,13 +95,20 @@ const says = {
 function Mine() {
   const { me } = useMe()
   const { data, error, again } = useLoad<MyProof[]>('/my/proofs')
-  if (error) return <Failed error={error} again={again} />
+  if (error)
+    return (
+      <>
+        <div className="page-narrow pb-0"><Outbox sent={again} /></div>
+        <Failed error={error} again={again} />
+      </>
+    )
   if (!data || !me) return <Wait />
   return (
     <div className="page grid gap-10 md:grid-cols-[1fr_17rem]">
       <Title>My proof</Title>
       <section>
         <h1>My proof</h1>
+        <Outbox sent={again} />
         {data.length === 0 ? (
           <div className="sheet mt-6">
             <h2>Nothing sent yet</h2>

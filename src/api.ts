@@ -24,6 +24,9 @@ export async function api<T = unknown>(path: string, method = 'GET', body?: unkn
   return data as T
 }
 
+/** The server never got it, so it's safe and worthwhile to try again later. */
+export const unreachable = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 502)
+
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Loads something when the page opens, and again when `again` is called. */
@@ -133,6 +136,9 @@ export type Proof = {
 }
 export type Entry = { seq: number; prev: string; body: string; hash: string }
 export type Anchor = { seq: number; hash: string; network: string; digest: string; at: string }
+/** The part of the record around one proof. `about` holds every entry on that proof. */
+export type RecordPart = { about: Entry[]; entries: Entry[]; total: number }
+export type Site = { mail: boolean; invite_only: boolean }
 export type RecordCopy = { entries: Entry[]; anchors: Anchor[] }
 
 const dates = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })

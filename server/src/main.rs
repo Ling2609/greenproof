@@ -1,4 +1,4 @@
-use greenproof::{App, anchor, auth, demo, record, web};
+use greenproof::{App, Settings, anchor, auth, backup, demo, groups, mail::Mail, proofs, record, web};
 use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
 const HELP: &str = "\
@@ -7,13 +7,20 @@ greenproof demo                fill an empty database with sample data
 greenproof reset-link EMAIL    make a one-day link for someone who forgot their password
 greenproof check [FILE]        check that the record, or a downloaded copy of it, is intact
 greenproof anchor              write the record's newest hash to Sui
-greenproof backup FILE         copy the database safely while the site is running
+greenproof backup FOLDER       copy the database and photos while the site is running
+greenproof remove-group SLUG   delete a group and everything in it (SLUG is the end of its address)
+greenproof remove-photo CODE   take down one proof's photo and name
+greenproof test-mail EMAIL     send a test email, to check the mail settings
 
 Settings (environment variables)
   DATA_DIR      where the database and photos are kept    ./data
   ADDR          address to listen on                      127.0.0.1:3001
   PUBLIC_URL    the address people use                    http://localhost:3001
   TRUST_PROXY   1 if a proxy sets X-Forwarded-For         off
+  SIGNUPS       open, or invited to require an invite link  open
+  SMTP_URL      mail server, for password resets          off
+                such as smtps://user:password@mail.example.org
+  MAIL_FROM     sender, such as GreenProof <hello@example.org>
 ";
 
 fn env(k: &str, or: &str) -> String {
@@ -44,8 +51,19 @@ fn run(args: &[&str]) -> Result<String, String> {
     let open = || {
         App::open(
             PathBuf::from(env("DATA_DIR", "data")),
-            url.starts_with("https://"),
-            env("TRUST_PROXY", "") == "1",
+            Settings {
+                url: url.into(),
+                behind_proxy: env("TRUST_PROXY", "") == "1",
+                invite_only: match env("SIGNUPS", "open").as_str() {
+                    "open" => false,
+                    "invited" => true,
+                    _ => return Err("SIGNUPS must be open or invited".into()),
+                },
+                mail: match env("SMTP_URL", "").as_str() {
+                    "" => None,
+                    smtp => Some(Mail::new(smtp, &env("MAIL_FROM", ""))?),
+                },
+            },
         )
     };
     match args {
@@ -81,15 +99,26 @@ fn run(args: &[&str]) -> Result<String, String> {
             report(&entries)
         }
         ["anchor"] => anchor::run(&*open()?, &anchor::Target::from_env()?),
-        ["backup", file] => {
-            if std::path::Path::new(file).exists() {
-                return Err(format!("{file} already exists"));
-            }
-            open()?
-                .db()
-                .execute("VACUUM INTO ?", [file])
-                .map_err(|e| e.to_string())?;
-            Ok(format!("Saved {file}. Copy the photos folder as well."))
+        ["backup", folder] => backup::run(&*open()?, folder.as_ref()),
+        ["remove-group", slug] => {
+            groups::erase(&*open()?, slug).map_err(|e| e.1)?;
+            Ok(format!("Deleted {slug}."))
+        }
+        ["remove-photo", code] => {
+            proofs::take_down(&*open()?, code).map_err(|e| e.1)?;
+            Ok("The photo and name are gone. The amount still counts; an organiser can withdraw the approval.".into())
+        }
+        ["test-mail", to] => {
+            let app = open()?;
+            let mail = app.set.mail.clone().ok_or("SMTP_URL is not set")?;
+            tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())?
+                .block_on(mail.send(
+                    to,
+                    "GreenProof can send email",
+                    "The mail settings work.\n".into(),
+                ))?;
+            Ok(format!("Sent to {to}."))
         }
         ["help" | "--help" | "-h"] => Ok(HELP.into()),
         _ => Err(format!("unknown command\n\n{HELP}")),

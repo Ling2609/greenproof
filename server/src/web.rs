@@ -20,6 +20,8 @@ struct Site;
 
 pub fn router(app: Arc<App>) -> Router {
     let api = Router::new()
+        .route("/site", get(auth::site_info))
+        .route("/forgot", post(auth::forgot))
         .route("/me", get(auth::me).patch(auth::change_me))
         .route("/me/delete", post(auth::delete_me))
         .route("/signup", post(auth::sign_up))
@@ -27,7 +29,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/signout", post(auth::sign_out))
         .route("/reset", post(auth::reset))
         .route("/groups", post(groups::create))
-        .route("/groups/{slug}", get(groups::show).patch(groups::edit))
+        .route(
+            "/groups/{slug}",
+            get(groups::show).patch(groups::edit).delete(groups::remove),
+        )
         .route("/groups/{slug}/join-code", post(groups::new_join_code))
         .route("/groups/{slug}/leave", post(groups::leave))
         .route("/groups/{slug}/export.csv", get(groups::export))
@@ -37,7 +42,12 @@ pub fn router(app: Arc<App>) -> Router {
             axum::routing::patch(groups::set_role).delete(groups::remove_member),
         )
         .route("/join/{code}", get(groups::invite).post(groups::join))
-        .route("/drives/{id}", get(groups::show_drive).patch(groups::edit_drive))
+        .route(
+            "/drives/{id}",
+            get(groups::show_drive)
+                .patch(groups::edit_drive)
+                .delete(groups::remove_drive),
+        )
         .route(
             "/drives/{id}/proofs",
             post(proofs::send).layer(DefaultBodyLimit::max(proofs::MAX_UPLOAD + (64 << 10))),
@@ -50,6 +60,7 @@ pub fn router(app: Arc<App>) -> Router {
                 .get(proofs::show)
                 .patch(proofs::set_public),
         )
+        .route("/proofs/{code}/record", get(proofs::entries))
         .route("/proofs/{code}/photo/{size}", get(proofs::picture))
         .route("/proofs/{code}/{verdict}", post(proofs::verdict))
         .route("/record", get(proofs::public_record))
@@ -59,6 +70,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/healthz", get(healthz))
         .nest("/api", api)
         .fallback(site)
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -102,7 +114,7 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
         "permissions-policy",
         "geolocation=(), microphone=(), camera=(self)",
     );
-    if app.https {
+    if app.set.https() {
         set("strict-transport-security", "max-age=31536000");
     }
     if api && !h.contains_key(header::CACHE_CONTROL) {
@@ -128,6 +140,8 @@ async fn site(uri: Uri) -> Response {
     if let Some(f) = Site::get(path).filter(|_| path != "index.html") {
         let keep = if path.starts_with("assets/") {
             "public, max-age=31536000, immutable"
+        } else if path == "sw.js" {
+            "no-cache"
         } else {
             "public, max-age=3600"
         };

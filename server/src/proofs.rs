@@ -15,7 +15,11 @@ use axum::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    path::PathBuf,
+    sync::Arc,
+};
 
 pub const MAX_UPLOAD: usize = 20 << 20;
 
@@ -266,10 +270,20 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
     Ok(Json(list.into()))
 }
 
+struct Seen {
+    id: i64,
+    code: String,
+    name: Option<String>,
+    sha: String,
+    look: Option<u64>,
+    drive: String,
+}
+
 /// Proofs waiting for this organiser, oldest first, with anything worth a second look.
 pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
     let db = app.db();
     let mut out = Vec::new();
+    let mut seen: HashMap<i64, Vec<Seen>> = HashMap::new();
     let mut q = db.prepare(
         "SELECT p.id, p.code, p.person_name, p.amount, d.unit, p.note, p.done_on, p.taken_on, p.sent_at,
            d.title, g.name, g.id, p.photo_sha, p.look, p.user_id
@@ -290,22 +304,34 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
             notes.push(json!({ "kind": "date", "taken_on": t }));
         }
         // Only this group's own proofs are compared, so nothing leaks between groups.
-        let mut others = db.prepare_cached(
-            "SELECT p.code, p.person_name, p.photo_sha, p.look, d.title FROM proofs p JOIN drives d ON d.id = p.drive_id
-             WHERE d.group_id = ? AND p.id <> ? AND p.has_photo = 1 AND p.status IN ('pending','approved')",
-        )?;
-        let mut o = others.query([group, id])?;
-        while let Some(x) = o.next()? {
-            let same = x.get::<_, String>(2)? == sha;
-            let bits = |s: &str| u64::from_str_radix(s, 16).ok();
-            let alike = match (bits(&look), bits(&x.get::<_, String>(3)?)) {
-                (Some(a), Some(b)) => photo::looks_alike(a, b),
-                _ => false,
-            };
-            if same || alike {
+        if let Entry::Vacant(slot) = seen.entry(group) {
+            let all = db
+                .prepare(
+                    "SELECT p.id, p.code, p.person_name, p.photo_sha, p.look, d.title
+                     FROM proofs p JOIN drives d ON d.id = p.drive_id
+                     WHERE d.group_id = ? AND p.has_photo = 1 AND p.status IN ('pending','approved')",
+                )?
+                .query_map([group], |x| {
+                    Ok(Seen {
+                        id: x.get(0)?,
+                        code: x.get(1)?,
+                        name: x.get(2)?,
+                        sha: x.get(3)?,
+                        look: u64::from_str_radix(&x.get::<_, String>(4)?, 16).ok(),
+                        drive: x.get(5)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            slot.insert(all);
+        }
+        let look = u64::from_str_radix(&look, 16).ok();
+        for x in seen[&group].iter().filter(|x| x.id != id) {
+            let same = x.sha == sha;
+            let alike = look.zip(x.look).is_some_and(|(a, b)| photo::looks_alike(a, b));
+            if (same || alike) && notes.len() < 6 {
                 notes.push(json!({
-                    "kind": if same { "same" } else { "alike" }, "code": x.get::<_, String>(0)?,
-                    "name": x.get::<_, Option<String>>(1)?, "drive": x.get::<_, String>(4)?,
+                    "kind": if same { "same" } else { "alike" },
+                    "code": x.code, "name": x.name, "drive": x.drive,
                 }));
             }
         }
@@ -434,6 +460,33 @@ pub async fn set_public(
     } else {
         Ok(Json(json!({ "ok": true })))
     }
+}
+
+/// The part of the record that a proof's page checks: its own entry and up to
+/// 200 after it, so the page stays light however long the record gets.
+pub async fn entries(
+    State(app): State<Arc<App>>,
+    Visitor(v): Visitor,
+    Path(code): Path<String>,
+) -> Res<Json<Value>> {
+    let db = app.db();
+    let p = visible(&db, &code, v.as_ref())?;
+    let about = record::about(&db, &record::reference(&p.code))?;
+    let near = match about.first() {
+        Some(e) => record::from(&db, e.seq, 201)?,
+        None => Vec::new(),
+    };
+    Ok(Json(
+        json!({ "about": about, "entries": near, "total": record::head(&db)?.0 }),
+    ))
+}
+
+/// For whoever runs the site: takes down one photo, with the name on it.
+pub fn take_down(app: &App, code: &str) -> Res<()> {
+    let p = find(&app.db(), code)?;
+    forget(&app.db(), "id = ?", p.id)?;
+    remove_files(app, &p.code);
+    Ok(())
 }
 
 pub async fn public_record(State(app): State<Arc<App>>) -> Res<Json<Value>> {

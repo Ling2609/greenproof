@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { encode } from 'uqr'
-import { api, day, message, num, photo, spaced, useLoad, type Proof, type RecordCopy } from '../api'
+import { api, day, message, num, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
 import { canCheck, checkProof, sha256, type Facts, type Line } from '../check'
 import { Area, Confirm, Failed, Flag, Form, Title, Wait } from '../ui'
 
@@ -94,8 +94,8 @@ function useCheck(p: Proof, listed: boolean) {
     if (!listed || !canCheck()) return
     let on = true
     const pic = p.has_photo ? fetch(photo(p.code, 'full')).then((r) => (r.ok ? r.arrayBuffer() : null)) : null
-    Promise.all([api<RecordCopy>('/record'), pic])
-      .then(([copy, bytes]) => checkProof(p, copy, bytes))
+    Promise.all([api<RecordPart>(`/proofs/${p.code}/record`), pic])
+      .then(([part, bytes]) => checkProof(p, part, bytes))
       .then((r) => on && setResult(r), (e) => on && setProblem(message(e)))
     return () => {
       on = false
@@ -129,7 +129,7 @@ function Checks({ p, result, problem }: { p: Proof; result?: Result; problem: st
         <ul className="mt-3 space-y-2">
           {result?.lines.map((l) => <li key={l.text} className="flex gap-3"><Mark ok={l.ok} />{l.text}</li>)}
         </ul>
-        <p className="no-print mt-3 text-sm text-soft">Your browser just worked this out for itself. <Link className="link" to="/record">See the whole record</Link></p>
+        <p className="no-print mt-3 text-sm text-soft">Your browser just worked this out for itself. <Link className="link" to="/record">Check the whole record</Link></p>
       </div>
       <div className="no-print">
         <h2>Have the original photo?</h2>
