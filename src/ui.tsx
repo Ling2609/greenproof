@@ -26,12 +26,12 @@ export const Wait = () => (
 )
 
 /** What to show when a page could not load. */
-export function Failed({ error, again }: { error: ApiError; again: () => void }) {
+export function Failed({ error, again, missing }: { error: ApiError; again: () => void; missing?: string }) {
   return (
     <div className="page-narrow space-y-4">
       <Title>{error.status === 404 ? 'Not found' : 'Problem'}</Title>
       <h1>{error.status === 404 ? "This page doesn't exist" : "This page didn't load"}</h1>
-      <p>{error.status === 404 ? 'The link may be mistyped, or its owner may have removed it.' : error.message}</p>
+      <p>{error.status === 404 ? (missing ?? 'The link may be mistyped, or its owner may have removed it.') : error.message}</p>
       {error.status === 404 ? (
         <Link className="btn" to="/">Go to the start</Link>
       ) : (
@@ -88,7 +88,8 @@ export function Form(p: {
     }
   }
   return (
-    <form onSubmit={send} className="space-y-5">
+    // Fixing something clears the last complaint about it.
+    <form onSubmit={send} onChange={() => setError('')} onDrop={() => setError('')} className="space-y-5">
       {p.children}
       {error && <Problem>{error}</Problem>}
       <div className="flex flex-wrap gap-3">
@@ -136,6 +137,23 @@ export const Flag = ({ children, big }: { children: ReactNode; big?: boolean }) 
   </span>
 )
 
+/** A photo, or a plain box that says why there isn't one. */
+export function Thumb({ code, className }: { code: string; className: string }) {
+  const [lost, setLost] = useState(false)
+  if (lost) return <span className={`grid place-items-center rounded-md bg-line p-2 text-center text-sm ${className}`}>Photo didn't load</span>
+  return <img src={photo(code, 'thumb')} alt="" loading="lazy" onError={() => setLost(true)} className={`rounded-md bg-line object-cover ${className}`} />
+}
+
+/** Says that something worked, and stays on screen however far down the page someone is. */
+export const Said = ({ children }: { children: string }) => (
+  <p role="status" className="sticky top-3 z-10 rounded-md bg-leaf px-4 pt-3 pb-2.5 font-bold text-white shadow-lg empty:hidden">{children}</p>
+)
+
+export function Changed({ claimed, amount, note }: { claimed: number | null; amount: number; note: string }) {
+  if (claimed === null) return null
+  return <>You sent {num(claimed)}. The organiser changed it to {num(amount)}: “{note}”</>
+}
+
 export function Wall({ items, showDrive }: { items: WallItem[]; showDrive?: boolean }) {
   return (
     <ul className="grid grid-cols-2 gap-x-4 gap-y-7 md:grid-cols-3">
@@ -143,7 +161,7 @@ export function Wall({ items, showDrive }: { items: WallItem[]; showDrive?: bool
         <li key={w.code}>
           <Link to={`/p/${w.code}`} className="group block">
             <div className="relative">
-              <img src={photo(w.code, 'thumb')} alt="" loading="lazy" className="aspect-4/3 w-full rounded-md bg-line object-cover" />
+              <Thumb code={w.code} className="aspect-4/3 w-full" />
               <span className="absolute bottom-3 left-0"><Flag>{num(w.amount)} {w.unit}</Flag></span>
             </div>
             <p className="mt-2 leading-snug font-bold group-hover:underline">{w.name}</p>

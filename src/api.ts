@@ -96,6 +96,8 @@ export type MyProof = {
   drive_id: number
   group: string
   review_note: string
+  /** What the member sent, if the organiser approved a different amount. */
+  claimed: number | null
   has_photo: boolean
   name: string | null
 }
@@ -128,6 +130,8 @@ export type Proof = {
   photo_sha: string
   copy_sha: string
   review_note: string
+  /** What the member sent, if the organiser approved a different amount. */
+  claimed: number | null
   sent_at: string
   reviewed_at: string | null
   drive: { id: number; title: string }

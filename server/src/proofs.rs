@@ -202,7 +202,7 @@ pub async fn show(
     let p = visible(&db, &code, v.as_ref())?;
     let mut out = db.query_row(
         "SELECT p.person_name, p.person_salt, p.amount, d.unit, p.note, p.done_on, p.has_photo, p.photo_sha,
-           p.copy_sha, p.review_note, p.sent_at, p.reviewed_at, d.id, d.title, g.slug, g.name, p.is_public
+           p.copy_sha, p.review_note, p.sent_at, p.reviewed_at, d.id, d.title, g.slug, g.name, p.is_public, p.claimed
          FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id WHERE p.id = ?",
         [p.id],
         |r| {
@@ -216,12 +216,19 @@ pub async fn show(
                 "reviewed_at": r.get::<_, Option<String>>(11)?,
                 "drive": { "id": r.get::<_, i64>(12)?, "title": r.get::<_, String>(13)? },
                 "group": { "slug": r.get::<_, String>(14)?, "name": r.get::<_, String>(15)? },
-                "is_public": r.get::<_, bool>(16)?,
+                "is_public": r.get::<_, bool>(16)?, "claimed": r.get::<_, Option<f64>>(17)?,
             }))
         },
     )?;
-    out["yours"] = json!(v.as_ref().is_some_and(|u| p.user == Some(u.id)));
-    out["organiser"] = json!(role(&db, p.group, v.as_ref())?.as_deref() == Some("organiser"));
+    let yours = v.as_ref().is_some_and(|u| p.user == Some(u.id));
+    let organiser = role(&db, p.group, v.as_ref())?.as_deref() == Some("organiser");
+    if p.status == "approved" && !yours && !organiser {
+        // A corrected amount is between the member and the organisers.
+        out["claimed"] = Value::Null;
+        out["review_note"] = json!("");
+    }
+    out["yours"] = json!(yours);
+    out["organiser"] = json!(organiser);
     out["ref"] = json!(record::reference(&p.code));
     Ok(Json(out))
 }
@@ -256,7 +263,7 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
         .db()
         .prepare(
             "SELECT p.code, p.status, p.amount, d.unit, p.done_on, d.title, g.name, p.review_note, p.has_photo, d.id,
-               p.person_name
+               p.person_name, p.claimed
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
              WHERE p.user_id = ? ORDER BY p.sent_at DESC, p.id DESC",
         )?
@@ -266,6 +273,7 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
                 "unit": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?, "drive": r.get::<_, String>(5)?,
                 "group": r.get::<_, String>(6)?, "review_note": r.get::<_, String>(7)?,
                 "has_photo": r.get::<_, bool>(8)?, "drive_id": r.get::<_, i64>(9)?, "name": r.get::<_, Option<String>>(10)?,
+                "claimed": r.get::<_, Option<f64>>(11)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -381,10 +389,17 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
         return Err(conflict(format!("This proof is already {}.", p.status)));
     }
     if let (Some(a), "approve") = (q.amount, verdict) {
-        tx.execute(
-            "UPDATE proofs SET amount = ? WHERE id = ?",
-            params![amount(a)?, p.id],
-        )?;
+        let a = amount(a)?;
+        let sent: f64 = tx.query_row("SELECT amount FROM proofs WHERE id = ?", [p.id], |r| r.get(0))?;
+        if a != sent {
+            if note.chars().count() < 3 {
+                return Err(bad("Say why you changed the amount, so the member knows."));
+            }
+            tx.execute(
+                "UPDATE proofs SET amount = ?, claimed = ? WHERE id = ?",
+                params![a, sent, p.id],
+            )?;
+        }
     }
     tx.execute(
         "UPDATE proofs SET status = ?, review_note = ?, reviewer_id = ?, reviewed_at = ? WHERE id = ?",
@@ -417,7 +432,7 @@ fn tell_owner(app: &App, code: &str) -> Res<()> {
     let found = app
         .db()
         .query_row(
-            "SELECT u.email, p.status, p.amount, d.unit, d.title, p.review_note, p.code, d.id
+            "SELECT u.email, p.status, p.amount, d.unit, d.title, p.review_note, p.code, d.id, p.claimed
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN users u ON u.id = p.user_id
              WHERE p.code = ? AND u.notify = 1",
             [tidy_code(code)],
@@ -435,19 +450,23 @@ fn tell_owner(app: &App, code: &str) -> Res<()> {
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, i64>(7)?,
+                    r.get::<_, Option<f64>>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((to, status, what, why, code, drive)) = found else {
+    let Some((to, status, what, why, code, drive, claimed)) = found else {
         return Ok(());
     };
     let url = &app.set.url;
+    let changed = claimed
+        .map(|c| format!("You sent {c}. The organiser changed the amount and wrote: {why}\n\n"))
+        .unwrap_or_default();
     let (subject, text) = match status.as_str() {
         "approved" => (
             "Your proof is approved",
             format!(
-                "An organiser approved your proof: {what}.\n\nSee it, share it or print the certificate:\n{url}/p/{code}\n"
+                "An organiser approved your proof: {what}.\n\n{changed}See it, share it or print the certificate:\n{url}/p/{code}\n"
             ),
         ),
         "rejected" => (

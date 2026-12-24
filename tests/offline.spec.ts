@@ -53,11 +53,14 @@ test('an answer that gets lost does not send the proof twice', async ({ page }) 
 test('proof the server refuses stays, with the reason', async ({ page }) => {
   await signIn(page, 'member')
   await page.goto('/d/1/send')
-  await page.route('**/api/drives/1/proofs', (r) => r.abort())
+  // One handler throughout, so a retry can never slip past it to the real server.
+  let reachable = false
+  await page.route('**/api/drives/1/proofs', (r) =>
+    reachable ? r.fulfill({ status: 404, json: { error: 'Drive not found.' } }) : r.abort(),
+  )
   await fill(page, '5', 'server/demo/bags.jpg')
   await expect(page.getByRole('heading', { name: '1 proof is still on this device' })).toBeVisible()
-  await page.unroute('**/api/drives/1/proofs')
-  await page.route('**/api/drives/1/proofs', (r) => r.fulfill({ status: 404, json: { error: 'Drive not found.' } }))
+  reachable = true
   await page.getByRole('button', { name: 'Try now' }).click()
   await expect(page.getByText('Drive not found.')).toBeVisible()
   page.once('dialog', (d) => d.accept())

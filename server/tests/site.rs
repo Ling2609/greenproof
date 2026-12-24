@@ -235,7 +235,14 @@ async fn a_proof_from_sending_to_public_page() {
     assert_eq!(s.get(&org, "/me").await.ok()["groups"][0]["waiting"], 1);
     s.post(&org, &format!("/proofs/{code}/approve"), json!({"amount": 4}))
         .await
-        .ok();
+        .fails(400, "why you changed");
+    s.post(
+        &org,
+        &format!("/proofs/{code}/approve"),
+        json!({"amount": 4, "note": "One is dead"}),
+    )
+    .await
+    .ok();
     s.post(&org, &format!("/proofs/{code}/approve"), json!({}))
         .await
         .fails(409, "already approved");
@@ -246,6 +253,17 @@ async fn a_proof_from_sending_to_public_page() {
         (&p["amount"], &p["name"], &p["status"]),
         (&json!(4.0), &json!("Wei"), &json!("approved"))
     );
+    // The member sees what was changed and why. Visitors don't.
+    assert_eq!((&p["claimed"], &p["review_note"]), (&Value::Null, &json!("")));
+    for seen in [
+        s.get(&mem, &format!("/proofs/{code}")).await.ok(),
+        s.get(&mem, "/my/proofs").await.ok()[0].clone(),
+    ] {
+        assert_eq!(
+            (&seen["claimed"], &seen["review_note"]),
+            (&json!(5.0), &json!("One is dead"))
+        );
+    }
     assert_eq!(p["photo_sha"], greenproof::util::sha256(&photo));
     let copy = s.get("", &format!("/proofs/{code}/photo/full")).await;
     assert_eq!(p["copy_sha"], greenproof::util::sha256(&copy.bytes));
@@ -940,10 +958,18 @@ async fn emails_about_proof_only_after_opting_in() {
         "{text}"
     );
     let b = s.sent(&mem, d, &jpg(3)).await;
-    s.post(&org, &format!("/proofs/{a}/approve"), json!({}))
-        .await
-        .ok();
+    s.post(
+        &org,
+        &format!("/proofs/{a}/approve"),
+        json!({"amount": 3, "note": "Two fell over"}),
+    )
+    .await
+    .ok();
     let text = got.recv().await.unwrap();
+    assert!(
+        text.contains("You sent 5") && text.contains("Two fell over"),
+        "{text}"
+    );
     assert!(
         text.contains("RCPT TO:<wei@example.com>") && text.contains(&format!("/p/{a}")),
         "{text}"
@@ -974,7 +1000,7 @@ async fn old_databases_are_upgraded() {
     let c = greenproof::db::open(&path).unwrap();
     c.execute_batch(
         "INSERT INTO users (name, email, password, created_at) VALUES ('Wei', 'w@example.com', 'x', 'y');
-         DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
+         ALTER TABLE proofs DROP COLUMN claimed; DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(c);

@@ -45,24 +45,35 @@ test('a new group, from its first drive to a verified certificate', async ({ bro
   await expect(member.getByLabel('How many plants?')).toHaveValue('12')
   await member.getByLabel('Photo', { exact: true }).setInputFiles(PHOTO)
   await expect(member.getByAltText('The photo you chose')).toBeVisible()
+  await expect(member.getByRole('alert')).toBeHidden()
   await member.getByRole('button', { name: 'Send proof' }).click()
   await expect(member.getByRole('heading', { name: 'Sent. Now an organiser checks it.' })).toBeVisible()
   const link = member.url()
 
   await visitor.goto(link)
   await expect(visitor.getByRole('heading', { name: "This page doesn't exist" })).toBeVisible()
+  await expect(visitor.getByText('probably still waiting to be checked')).toBeVisible()
 
   // The organiser corrects the amount and approves.
   await organiser.getByRole('link', { name: 'My proof' }).click()
   await organiser.getByRole('link', { name: 'Review 1 waiting' }).click()
   await organiser.getByLabel('Amount (plants)').fill('10')
+  await organiser.getByLabel('Why did you change it?').fill('I count 10 pots')
   await organiser.getByRole('button', { name: 'Approve' }).click()
   await expect(organiser.getByRole('heading', { name: 'Nothing to review' })).toBeVisible()
   await expect(organiser.getByRole('link', { name: 'Review', exact: true })).toBeVisible()
 
+  // The member is told about the change, and nobody else is.
+  const change = 'You sent 12. The organiser changed it to 10: “I count 10 pots”'
+  await member.goto('/')
+  await expect(member.getByText(change)).toBeVisible()
+  await member.goto(link)
+  await expect(member.getByText(change)).toBeVisible()
+
   // Anyone with the link can now verify it, including against the original file.
   await visitor.goto(link)
   await expect(visitor.getByRole('heading', { name: '10 plants' })).toBeVisible()
+  await expect(visitor.getByText('I count 10 pots')).toBeHidden()
   await expect(visitor.getByRole('heading', { name: 'This proof checks out' })).toBeVisible()
   await expect(visitor.getByText('The photo matches the record.')).toBeVisible()
   await visitor.getByLabel('Original photo').setInputFiles(PHOTO)
@@ -225,4 +236,26 @@ test('a summary adds up approved proof and leaves out the rest', async ({ page }
   await expect(page.getByText('kg of litter')).toBeHidden()
   await page.getByLabel('To').fill('2020-01-01')
   await expect(page.getByText('No approved proof between these dates.')).toBeVisible()
+})
+
+test('approving at the bottom of a phone screen shows that it worked', async ({ browser }) => {
+  const page = await (await browser.newContext({ viewport: { width: 390, height: 700 } })).newPage()
+  await signIn(page, 'member')
+  // Extra bytes make each photo new to the server, so other tests can still send the originals.
+  for (const n of ['a', 'b', 'c']) {
+    const sent = await page.request.post('/api/drives/1/proofs', {
+      multipart: {
+        amount: '2',
+        done_on: new Date().toISOString().slice(0, 10),
+        note: '',
+        photo: { name: 'x.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([readFileSync(PHOTO), Buffer.from(n)]) },
+      },
+    })
+    expect(sent.ok()).toBe(true)
+  }
+  await page.request.post('/api/signout', { data: {} })
+  await signIn(page, 'organiser')
+  await page.goto('/review')
+  await page.getByRole('button', { name: 'Approve' }).last().click()
+  await expect(page.getByText("Approved Tan Wei Jie's proof.")).toBeInViewport()
 })

@@ -495,20 +495,21 @@ pub async fn export(
     let db = app.db();
     let id = organised(&db, &slug, &u)?;
     let mut csv = String::from(
-        "\u{feff}Code,Drive,Name,Amount,Unit,Done on,Status,Sent (UTC),Checked (UTC),Checked by,Note\r\n",
+        "\u{feff}Code,Drive,Name,Amount,Unit,Done on,Status,Sent (UTC),Checked (UTC),Checked by,Note,Amount sent\r\n",
     );
     let mut q = db.prepare(
         "SELECT p.code, d.title, coalesce(p.person_name, ''), p.amount, d.unit, p.done_on, p.status,
-           p.sent_at, coalesce(p.reviewed_at, ''), coalesce(r.name, ''), p.note
+           p.sent_at, coalesce(p.reviewed_at, ''), coalesce(r.name, ''), p.note,
+           coalesce(p.claimed, p.amount)
          FROM proofs p JOIN drives d ON d.id = p.drive_id LEFT JOIN users r ON r.id = p.reviewer_id
          WHERE d.group_id = ? ORDER BY p.sent_at",
     )?;
     let mut rows = q.query([id])?;
     while let Some(r) = rows.next()? {
         let mut line = Vec::new();
-        for i in 0..11 {
-            line.push(if i == 3 {
-                r.get::<_, f64>(3)?.to_string()
+        for i in 0..12 {
+            line.push(if i == 3 || i == 11 {
+                r.get::<_, f64>(i)?.to_string()
             } else {
                 cell(&r.get::<_, String>(i)?)
             });

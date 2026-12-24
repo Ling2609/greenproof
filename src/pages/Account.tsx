@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { api, useLoad, type Site } from '../api'
 import { useMe } from '../me'
 import { clearSaved } from '../outbox'
-import { Form, Input, Problem, Title, Wait } from '../ui'
+import { Form, Input, Problem, Said, Title, Wait } from '../ui'
 
 /** Only ever sends people to a page on this site. */
 function useNext() {
@@ -187,7 +187,7 @@ export function Account() {
         }}>Sign out</button>
       </div>
       <p>Signed in as {me.email}</p>
-      <p role="status" className="font-bold text-leaf-2 empty:hidden">{saved}</p>
+      <Said>{saved}</Said>
       <section className="sheet">
         <h2 className="mb-4">Name</h2>
         <Form button="Save name" onSend={async (f) => {
@@ -217,7 +217,6 @@ export function Account() {
             await api('/me/notify', 'POST', { on: !me.notify })
             await refresh()
             setSaved(me.notify ? 'Emails are off.' : `Almost done. Open the link we sent to ${me.email}.`)
-            scrollTo(0, 0)
           }}>{null}</Form>
         </section>
       )}

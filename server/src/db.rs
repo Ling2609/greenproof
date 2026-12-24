@@ -101,6 +101,10 @@ CREATE TABLE confirms (
   expires_at TEXT NOT NULL
 );
 ",
+    "
+-- What the member sent, kept only when the organiser approved a different amount.
+ALTER TABLE proofs ADD COLUMN claimed REAL;
+",
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

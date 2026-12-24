@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, day, message, num, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
 import { canCheck, checkProof, sha256, type Facts, type Line } from '../check'
-import { Area, Confirm, Failed, Flag, Form, Qr, Title, Wait } from '../ui'
+import { Area, Changed, Confirm, Failed, Flag, Form, Qr, Title, Wait } from '../ui'
 
 export default function ProofPage() {
   const { code = '' } = useParams()
   const { data: p, error, again } = useLoad<Proof>(`/proofs/${encodeURIComponent(code)}`)
-  if (error) return <Failed error={error} again={again} />
+  if (error)
+    return <Failed error={error} again={again} missing="If someone just sent you this link, their proof is probably still waiting to be checked. Try again in a day or two. Otherwise the link may be mistyped, or its owner may have removed it." />
   if (!p) return <Wait />
   return <Shown key={p.code + p.status + p.has_photo} p={p} again={again} />
 }
@@ -22,10 +23,16 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
       {p.status === 'pending' && p.yours && (
         <div className="rounded-lg bg-tag px-5 pt-4 pb-3" role="status">
           <h2>Sent. Now an organiser checks it.</h2>
-          <p>Only you and the organisers of {p.group.name} can see this page until then.</p>
+          <p>Only you and the organisers of {p.group.name} can see this page until then, so wait before sharing the link.</p>
         </div>
       )}
       {p.status === 'pending' && !p.yours && <p className="rounded-lg bg-tag px-5 pt-4 pb-3">This is waiting to be checked. <Link className="link" to="/review">Go to Review</Link></p>}
+      {p.status === 'approved' && p.claimed !== null && (
+        <p className="no-print rounded-lg bg-tag-2 px-5 pt-4 pb-3">
+          {p.yours ? <Changed claimed={p.claimed} amount={p.amount} note={p.review_note} /> : <>The member sent {num(p.claimed)}. It was changed to {num(p.amount)}: “{p.review_note}”</>}
+          <span className="block text-sm">Only you and this group's organisers can see this note.</span>
+        </p>
+      )}
       {p.status === 'rejected' && (
         <div className="rounded-lg bg-stop-bg px-5 pt-4 pb-3 text-stop">
           <h2>Not approved</h2>

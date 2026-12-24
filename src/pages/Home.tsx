@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { day, num, photo, useLoad, type MyProof } from '../api'
+import { day, num, useLoad, type MyProof } from '../api'
 import { useMe } from '../me'
 import { Outbox } from '../Offline'
-import { Failed, Title, Wait } from '../ui'
+import { Changed, Failed, Thumb, Title, Wait } from '../ui'
 
 export default function Home() {
   const { me } = useMe()
@@ -127,7 +127,7 @@ function Mine() {
             {data.map((p) => (
               <li key={p.code} className="flex gap-4 rounded-lg bg-white p-3">
                 {p.has_photo ? (
-                  <img src={photo(p.code, 'thumb')} alt="" className="size-24 shrink-0 rounded-md bg-line object-cover" />
+                  <Thumb code={p.code} className="size-24 shrink-0" />
                 ) : (
                   <span className="grid size-24 shrink-0 place-items-center rounded-md bg-mist text-center text-sm text-soft">Photo deleted</span>
                 )}
@@ -135,7 +135,11 @@ function Mine() {
                   <Link to={`/p/${p.code}`} className="link text-lg">{num(p.amount)} {p.unit}</Link>
                   <p className="leading-snug">{p.drive}, {day(p.done_on)}</p>
                   <p className={`mt-1 font-bold ${p.status === 'approved' ? 'text-leaf-2' : p.status === 'pending' ? 'text-soft' : 'text-stop'}`}>{says[p.status]}</p>
-                  {p.review_note && <p className="leading-snug">“{p.review_note}”</p>}
+                  {p.status === 'approved' ? (
+                    p.claimed !== null && <p className="leading-snug"><Changed claimed={p.claimed} amount={p.amount} note={p.review_note} /></p>
+                  ) : (
+                    p.review_note && <p className="leading-snug">“{p.review_note}”</p>
+                  )}
                   {p.status === 'rejected' && <Link className="link" to={`/d/${p.drive_id}/send`}>Send a new photo</Link>}
                 </div>
               </li>

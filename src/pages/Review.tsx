@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, day, photo, useLoad, type LookAt, type Waiting } from '../api'
 import { useMe } from '../me'
-import { Area, Failed, Form, Input, Title, Wait } from '../ui'
+import { Area, Failed, Form, Input, Said, Title, Wait } from '../ui'
 
 export default function Review() {
   const { refresh } = useMe()
@@ -20,7 +20,7 @@ export default function Review() {
     <div className="page space-y-6">
       <Title>Review</Title>
       <h1>{list.length === 0 ? 'Nothing to review' : list.length === 1 ? '1 proof to review' : `${list.length} proofs to review`}</h1>
-      <p role="status" className="font-bold text-leaf-2 empty:hidden">{said}</p>
+      <Said>{said}</Said>
       {list.length === 0 && <p>New proof shows up here as soon as someone sends it.</p>}
       {own > 0 && <p>{own === 1 ? 'One proof you sent yourself is' : `${own} proofs you sent yourself are`} waiting for another organiser.</p>}
       <ul className="space-y-6">
@@ -32,6 +32,8 @@ export default function Review() {
 
 function Card({ w, done }: { w: Waiting; done: (s: string) => Promise<void> }) {
   const [rejecting, setRejecting] = useState(false)
+  const [amount, setAmount] = useState(String(w.amount))
+  const changed = amount !== '' && Number(amount) !== w.amount
   return (
     <li className="grid overflow-hidden rounded-lg bg-white md:grid-cols-[1.15fr_1fr]">
       <a href={photo(w.code, 'full')} target="_blank" rel="noreferrer" className="block bg-ink" aria-label={`Open ${w.name}'s photo full size`}>
@@ -62,10 +64,11 @@ function Card({ w, done }: { w: Waiting; done: (s: string) => Promise<void> }) {
           </Form>
         ) : (
           <Form look="btn-tag" button="Approve" busy="Approving…" onSend={async (f) => {
-            await api(`/proofs/${w.code}/approve`, 'POST', { amount: Number(f.get('amount')) })
-            await done(`Approved ${w.name}'s proof.`)
+            await api(`/proofs/${w.code}/approve`, 'POST', { amount: Number(amount), note: f.get('why') ?? '' })
+            await done(changed ? `Approved ${w.name}'s proof as ${amount} ${w.unit}. They can see why.` : `Approved ${w.name}'s proof.`)
           }} extra={<button type="button" className="btn-quiet" onClick={() => setRejecting(true)}>Reject…</button>}>
-            <Input label={`Amount (${w.unit})`} name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" max="1000000" required defaultValue={w.amount} hint="Correct it if the photo shows a different number." />
+            <Input label={`Amount (${w.unit})`} name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" max="1000000" required value={amount} onChange={(e) => setAmount(e.target.value)} hint="Correct it if the photo shows a different number." />
+            {changed && <Input label="Why did you change it?" name="why" required minLength={3} maxLength={300} hint={`${w.name} sent ${w.amount} and will see this.`} />}
           </Form>
         )}
       </div>
