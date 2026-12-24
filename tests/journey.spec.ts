@@ -209,9 +209,11 @@ test('scanning a poster leads a newcomer to the form for that drive', async ({ p
 })
 
 test('proof cannot be sent before a drive starts', async ({ page }) => {
-  await signIn(page, 'member')
-  await page.route('**/api/drives/1', async (r) => r.fulfill({ json: { ...(await (await r.fetch()).json()), starts_on: '2999-01-01' } }))
-  await page.goto('/d/1/send')
+  await signIn(page, 'organiser')
+  const made = await page.request.post('/api/groups/kelab-alam-hijau/drives', {
+    data: { title: 'Next year', about: '', unit: 'trees', goal: null, starts_on: '2999-01-01', ends_on: '2999-01-02' },
+  })
+  await page.goto(`/d/${(await made.json()).id}/send`)
   await expect(page.getByRole('heading', { name: "This drive hasn't started" })).toBeVisible()
 })
 
