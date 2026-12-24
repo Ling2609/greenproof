@@ -5,12 +5,13 @@ import { MeContext } from './me'
 import { Offline } from './Offline'
 import { Failed, SignedIn } from './ui'
 import Home from './pages/Home'
-import { Account, Forgot, Join, Reset, SignIn, SignUp } from './pages/Account'
+import { Account, ConfirmEmails, Forgot, Join, Reset, SignIn, SignUp } from './pages/Account'
 import { GroupPage, NewGroup } from './pages/Group'
-import { DrivePage, EditDrive, NewDrive, SendProof } from './pages/Drive'
+import { DrivePage, EditDrive, NewDrive, Poster, SendProof } from './pages/Drive'
 import Review from './pages/Review'
 import ProofPage from './pages/Proof'
 import RecordPage from './pages/Record'
+import Summary from './pages/Summary'
 import Privacy from './pages/Privacy'
 
 const tab = ({ isActive }: { isActive: boolean }) =>
@@ -70,6 +71,7 @@ export default function App() {
             <Route path="/" element={<Home />} />
             <Route path="/signin" element={<SignIn />} />
             <Route path="/signup" element={<SignUp />} />
+            <Route path="/confirm" element={<ConfirmEmails />} />
             <Route path="/forgot" element={<Forgot />} />
             <Route path="/reset" element={<Reset />} />
             <Route path="/join/:code" element={<Join />} />
@@ -79,7 +81,9 @@ export default function App() {
             <Route path="/g/:slug/new-drive" element={<SignedIn><NewDrive /></SignedIn>} />
             <Route path="/d/:id" element={<DrivePage />} />
             <Route path="/d/:id/edit" element={<SignedIn><EditDrive /></SignedIn>} />
+            <Route path="/d/:id/poster" element={<SignedIn><Poster /></SignedIn>} />
             <Route path="/d/:id/send" element={<SignedIn><SendProof /></SignedIn>} />
+            <Route path="/summary" element={<SignedIn><Summary /></SignedIn>} />
             <Route path="/review" element={<SignedIn><Review /></SignedIn>} />
             <Route path="/p/:code" element={<ProofPage />} />
             <Route path="/record" element={<RecordPage />} />

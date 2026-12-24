@@ -23,6 +23,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/site", get(auth::site_info))
         .route("/forgot", post(auth::forgot))
         .route("/me", get(auth::me).patch(auth::change_me))
+        .route("/me/notify", post(auth::notify))
+        .route("/confirm", post(auth::confirm_notify))
         .route("/me/delete", post(auth::delete_me))
         .route("/signup", post(auth::sign_up))
         .route("/signin", post(auth::sign_in))

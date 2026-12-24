@@ -56,7 +56,7 @@ export function SignUp() {
           button="Create account"
           busy="Creating…"
           onSend={async (f) => {
-            await api('/signup', 'POST', { ...Object.fromEntries(f), invite: next.match(/^\/join\/(\w+)$/)?.[1] ?? '' })
+            await api('/signup', 'POST', { ...Object.fromEntries(f), invite: next.match(/^\/join\/(\w+)(\?|$)/)?.[1] ?? '' })
             await refresh()
           }}
         >
@@ -115,15 +115,36 @@ export function Reset() {
   )
 }
 
+export function ConfirmEmails() {
+  const [done, setDone] = useState(false)
+  return (
+    <div className="page-narrow space-y-6">
+      <Title>Turn on emails</Title>
+      <h1>{done ? 'Emails are on' : 'Turn on emails'}</h1>
+      <p role="status">{done ? 'You can turn them off on your account page.' : "You'll hear when your proof is checked, and when proof starts waiting in a group you organise."}</p>
+      {!done && (
+        <Form button="Turn emails on" onSend={async () => {
+          await api('/confirm', 'POST', { token: location.hash.slice(1) })
+          setDone(true)
+        }}>{null}</Form>
+      )}
+    </div>
+  )
+}
+
 export function Join() {
   const { code = '' } = useParams()
+  const [q] = useSearchParams()
   const { me } = useMe()
   const go = useNavigate()
   const { data, error } = useLoad<{ slug: string; name: string }>(`/join/${encodeURIComponent(code)}`)
   if (error) return <div className="page-narrow space-y-5"><Title>Invite</Title><h1>This invite doesn't work</h1><Problem>{error.message}</Problem></div>
   if (!data || me === undefined) return <Wait />
-  if (me?.groups.some((g) => g.slug === data.slug)) return <Navigate to={`/g/${data.slug}`} replace />
-  const next = '?next=' + encodeURIComponent(`/join/${code}`)
+  // A drive's poster adds the drive, so people land on its form.
+  const drive = /^\d+$/.test(q.get('d') ?? '') ? q.get('d') : null
+  const there = drive ? `/d/${drive}/send` : `/g/${data.slug}`
+  if (me?.groups.some((g) => g.slug === data.slug)) return <Navigate to={there} replace />
+  const next = '?next=' + encodeURIComponent(`/join/${code}${drive ? `?d=${drive}` : ''}`)
   return (
     <div className="page-narrow">
       <Title>{`Join ${data.name}`}</Title>
@@ -133,7 +154,7 @@ export function Join() {
         {me ? (
           <Form button="Join" busy="Joining…" onSend={async () => {
             await api(`/join/${code}`, 'POST', {})
-            go(`/g/${data.slug}`)
+            go(there)
           }}>{null}</Form>
         ) : (
           <div className="flex flex-wrap gap-3">
@@ -149,6 +170,7 @@ export function Join() {
 export function Account() {
   const { me, refresh } = useMe()
   const go = useNavigate()
+  const { data: site } = useLoad<Site>('/site')
   const [saved, setSaved] = useState('')
   const [round, setRound] = useState(0)
   if (!me) return <Wait />
@@ -187,6 +209,18 @@ export function Account() {
           <Input label="New password" name="password" type="password" autoComplete="new-password" required minLength={10} hint="At least 10 characters." />
         </Form>
       </section>
+      {site?.mail && (
+        <section className="sheet">
+          <h2 className="mb-3">Emails</h2>
+          <p className="mb-4">{me.notify ? 'You get an email when your proof is checked, and when proof starts waiting in a group you organise.' : 'Get an email when your proof is checked, and when proof starts waiting in a group you organise.'}</p>
+          <Form look="btn-quiet" button={me.notify ? 'Turn emails off' : 'Turn emails on'} onSend={async () => {
+            await api('/me/notify', 'POST', { on: !me.notify })
+            await refresh()
+            setSaved(me.notify ? 'Emails are off.' : `Almost done. Open the link we sent to ${me.email}.`)
+            scrollTo(0, 0)
+          }}>{null}</Form>
+        </section>
+      )}
       <details className="sheet">
         <summary className="cursor-pointer text-xl font-extrabold">Delete my account</summary>
         <div className="mt-4 space-y-4">

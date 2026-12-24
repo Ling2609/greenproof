@@ -107,7 +107,10 @@ function Mine() {
     <div className="page grid gap-10 md:grid-cols-[1fr_17rem]">
       <Title>My proof</Title>
       <section>
-        <h1>My proof</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1>My proof</h1>
+          {data.some((p) => p.status === 'approved') && <Link className="btn-quiet" to="/summary">Print a summary</Link>}
+        </div>
         <Outbox sent={again} />
         {data.length === 0 ? (
           <div className="sheet mt-6">

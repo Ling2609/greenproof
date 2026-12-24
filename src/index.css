@@ -53,9 +53,10 @@
   .flag { clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 50%, calc(100% - 14px) 100%, 0 100%); }
 }
 
+@page { margin: 14mm; }
 @media print {
   html { background: #fff; }
   .no-print { display: none !important; }
-  .page { padding: 0; }
+  .page, .page-narrow { max-width: none; padding: 0; }
   * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }

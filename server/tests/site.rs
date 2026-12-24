@@ -643,8 +643,8 @@ fn sample_data_is_consistent() {
     assert!(greenproof::demo::fill(&s.app).is_err(), "never added twice");
 }
 
-/// Accepts one email the way a mail server does and returns it.
-async fn mailbox() -> (Mail, tokio::task::JoinHandle<String>) {
+/// A small mail server that hands over each email it gets.
+async fn mailbox() -> (Mail, tokio::sync::mpsc::UnboundedReceiver<String>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let on = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mail = Mail::new(
@@ -652,24 +652,39 @@ async fn mailbox() -> (Mail, tokio::task::JoinHandle<String>) {
         "GreenProof <hi@green.example>",
     )
     .unwrap();
-    let got = tokio::spawn(async move {
-        let mut s = BufReader::new(on.accept().await.unwrap().0);
-        s.write_all(b"220 hi\r\n").await.unwrap();
-        let (mut all, mut data) = (String::new(), false);
+    let (give, got) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
         loop {
-            let mut line = String::new();
-            s.read_line(&mut line).await.unwrap();
-            all += &line;
-            let say: &[u8] = match line.trim_end() {
-                "." if data => return all,
-                _ if data => continue,
-                "DATA" => {
-                    data = true;
-                    b"354 go\r\n"
+            let mut s = BufReader::new(on.accept().await.unwrap().0);
+            let give = give.clone();
+            tokio::spawn(async move {
+                s.write_all(b"220 hi\r\n").await.unwrap();
+                let (mut all, mut data) = (String::new(), false);
+                loop {
+                    let mut line = String::new();
+                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    all += &line;
+                    let say: &[u8] = match line.trim_end() {
+                        "." if data => {
+                            // Undo the line wrapping that emails use.
+                            give.send(std::mem::take(&mut all).replace("=\r\n", "")).unwrap();
+                            data = false;
+                            b"250 ok\r\n"
+                        }
+                        _ if data => continue,
+                        "DATA" => {
+                            data = true;
+                            b"354 go\r\n"
+                        }
+                        _ => b"250 ok\r\n",
+                    };
+                    if s.write_all(say).await.is_err() {
+                        return;
+                    }
                 }
-                _ => b"250 ok\r\n",
-            };
-            s.write_all(say).await.unwrap();
+            });
         }
     });
     (mail, got)
@@ -677,7 +692,7 @@ async fn mailbox() -> (Mail, tokio::task::JoinHandle<String>) {
 
 #[tokio::test]
 async fn forgotten_passwords_by_email() {
-    let (mail, got) = mailbox().await;
+    let (mail, mut got) = mailbox().await;
     let s = Site::with(Settings {
         mail: Some(mail),
         ..Default::default()
@@ -694,7 +709,7 @@ async fn forgotten_passwords_by_email() {
             .await
             .ok()
     );
-    let text = got.await.unwrap().replace("=\r\n", ""); // undo the line wrapping
+    let text = got.recv().await.unwrap();
     assert!(text.contains("RCPT TO:<wei@example.com>"), "{text}");
     let token = text.split("http://green.example/reset#").nth(1).unwrap()[..64].to_string();
     s.post("", "/reset", json!({"token": token, "password": "something new"}))
@@ -882,4 +897,92 @@ async fn stays_quick_with_thousands_of_proofs() {
         (near["entries"].as_array().unwrap().len(), &near["total"]),
         (201, &json!(4901))
     );
+}
+
+#[tokio::test]
+async fn emails_about_proof_only_after_opting_in() {
+    let (mail, mut got) = mailbox().await;
+    let s = Site::with(Settings {
+        mail: Some(mail),
+        ..Default::default()
+    });
+    let (org, mem, d) = s.club().await;
+    let code = s.sent(&mem, d, &jpg(1)).await;
+    s.post(&org, &format!("/proofs/{code}/approve"), json!({}))
+        .await
+        .ok();
+
+    for who in [&org, &mem] {
+        s.post(who, "/me/notify", json!({"on": true})).await.ok();
+        assert_eq!(
+            s.get(who, "/me").await.ok()["notify"],
+            false,
+            "not until the link is opened"
+        );
+        let text = got.recv().await.unwrap();
+        assert!(
+            text.contains("Turn on GreenProof emails"),
+            "and nothing was sent before this: {text}"
+        );
+        let token = text.split("/confirm#").nth(1).unwrap()[..64].to_string();
+        s.post("", "/confirm", json!({"token": token})).await.ok();
+        s.post("", "/confirm", json!({"token": token}))
+            .await
+            .fails(400, "expired");
+        assert_eq!(s.get(who, "/me").await.ok()["notify"], true);
+    }
+
+    // Organisers hear about the first of a pile, then nothing until it is cleared.
+    let a = s.sent(&mem, d, &jpg(2)).await;
+    let text = got.recv().await.unwrap();
+    assert!(
+        text.contains("nadia@example.com") && text.contains("/review"),
+        "{text}"
+    );
+    let b = s.sent(&mem, d, &jpg(3)).await;
+    s.post(&org, &format!("/proofs/{a}/approve"), json!({}))
+        .await
+        .ok();
+    let text = got.recv().await.unwrap();
+    assert!(
+        text.contains("RCPT TO:<wei@example.com>") && text.contains(&format!("/p/{a}")),
+        "{text}"
+    );
+    s.post(&org, &format!("/proofs/{b}/reject"), json!({"note": "Too dark"}))
+        .await
+        .ok();
+    let text = got.recv().await.unwrap();
+    assert!(
+        text.contains("Too dark") && text.contains("5 trees for Planting"),
+        "{text}"
+    );
+
+    s.post(&mem, "/me/notify", json!({"on": false})).await.ok();
+    let c = s.sent(&mem, d, &jpg(4)).await;
+    assert!(got.recv().await.unwrap().contains("Proof is waiting"));
+    s.post(&org, &format!("/proofs/{c}/approve"), json!({}))
+        .await
+        .ok();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(got.try_recv().is_err(), "nothing after turning them off");
+}
+
+#[tokio::test]
+async fn old_databases_are_upgraded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("greenproof.db");
+    let c = greenproof::db::open(&path).unwrap();
+    c.execute_batch(
+        "INSERT INTO users (name, email, password, created_at) VALUES ('Wei', 'w@example.com', 'x', 'y');
+         DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(c);
+    let c = greenproof::db::open(&path).unwrap();
+    let kept: (String, bool) = c
+        .query_row("SELECT name, notify FROM users", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(kept, ("Wei".into(), false));
 }

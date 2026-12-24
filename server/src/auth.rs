@@ -254,8 +254,9 @@ pub async fn me(State(app): State<Arc<App>>, Visitor(v): Visitor) -> Res<Json<Va
             Ok(json!({"slug": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": role, "waiting": waiting}))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let notify: bool = db.query_row("SELECT notify FROM users WHERE id = ?", [u.id], |r| r.get(0))?;
     Ok(Json(
-        json!({ "name": u.name, "email": u.email, "groups": groups }),
+        json!({ "name": u.name, "email": u.email, "groups": groups, "notify": notify }),
     ))
 }
 
@@ -391,6 +392,71 @@ pub async fn site_info(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 #[derive(Deserialize)]
+pub struct Notify {
+    on: bool,
+}
+
+/// Turning emails on takes a click in a first email, so nobody can have them
+/// sent to an address that isn't theirs.
+pub async fn notify(State(app): State<Arc<App>>, u: User, Json(q): Json<Notify>) -> Res<Json<Value>> {
+    if !q.on {
+        app.db()
+            .execute("UPDATE users SET notify = 0 WHERE id = ?", [u.id])?;
+        return Ok(Json(json!({ "ok": true })));
+    }
+    if app.set.mail.is_none() {
+        return Err(bad("This site doesn't send email."));
+    }
+    app.limit(format!("notify {}", u.id), 3, 60)?;
+    let t = token();
+    {
+        let db = app.db();
+        db.execute("DELETE FROM confirms WHERE expires_at <= ?", [now()])?;
+        db.execute(
+            "INSERT INTO confirms VALUES (?,?,?)",
+            params![sha256(t.as_bytes()), u.id, in_seconds(24 * 3600)],
+        )?;
+    }
+    let text = format!(
+        "To get an email when your proof is checked, or when proof is waiting for you to check, open this link \
+         within 24 hours:\n{}/confirm#{t}\n\nIf you didn't ask for this, ignore it and you won't hear from us again.\n",
+        app.set.url
+    );
+    app.post(u.email, "Turn on GreenProof emails", text);
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct Confirm {
+    token: String,
+}
+
+pub async fn confirm_notify(
+    State(app): State<Arc<App>>,
+    Caller(ip): Caller,
+    Json(q): Json<Confirm>,
+) -> Res<Json<Value>> {
+    app.limit(format!("confirm-mail {ip}"), 20, 60)?;
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let n = tx.execute(
+        "UPDATE users SET notify = 1 WHERE id = (SELECT user_id FROM confirms WHERE token = ? AND expires_at > ?)",
+        params![sha256(q.token.as_bytes()), now()],
+    )?;
+    if n == 0 {
+        return Err(bad(
+            "This link has expired. Turn emails on again from your account page.",
+        ));
+    }
+    tx.execute(
+        "DELETE FROM confirms WHERE token = ?",
+        [sha256(q.token.as_bytes())],
+    )?;
+    tx.commit()?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
 pub struct Forgot {
     email: String,
 }
@@ -401,7 +467,7 @@ pub async fn forgot(
     Caller(ip): Caller,
     Json(q): Json<Forgot>,
 ) -> Res<Json<Value>> {
-    let Some(mail) = app.set.mail.clone() else {
+    if app.set.mail.is_none() {
         return Err(bad(
             "This site doesn't send email. Ask whoever runs it for a reset link.",
         ));
@@ -416,11 +482,7 @@ pub async fn forgot(
              If it wasn't you, ignore this email. Your password stays the same.\n",
             app.set.url
         );
-        tokio::spawn(async move {
-            if let Err(e) = mail.send(&email, "Reset your GreenProof password", text).await {
-                eprintln!("error: could not send a reset email: {e}");
-            }
-        });
+        app.post(email, "Reset your GreenProof password", text);
     }
     Ok(Json(json!({ "ok": true })))
 }

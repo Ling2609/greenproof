@@ -120,7 +120,8 @@ pub async fn edit(
 
 const DRIVE: &str = "SELECT d.id, d.title, d.about, d.unit, d.goal, d.starts_on, d.ends_on,
   coalesce((SELECT sum(amount) FROM proofs WHERE drive_id = d.id AND status = 'approved'), 0),
-  (SELECT count(*) FROM proofs WHERE drive_id = d.id AND status = 'approved')
+  (SELECT count(*) FROM proofs WHERE drive_id = d.id AND status = 'approved'),
+  (SELECT count(DISTINCT coalesce(user_id, -id)) FROM proofs WHERE drive_id = d.id AND status = 'approved')
   FROM drives d";
 
 fn drive_json(r: &Row) -> rusqlite::Result<Value> {
@@ -128,7 +129,7 @@ fn drive_json(r: &Row) -> rusqlite::Result<Value> {
         "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "about": r.get::<_, String>(2)?,
         "unit": r.get::<_, String>(3)?, "goal": r.get::<_, Option<f64>>(4)?,
         "starts_on": r.get::<_, String>(5)?, "ends_on": r.get::<_, String>(6)?,
-        "total": r.get::<_, f64>(7)?, "proofs": r.get::<_, i64>(8)?,
+        "total": r.get::<_, f64>(7)?, "proofs": r.get::<_, i64>(8)?, "people": r.get::<_, i64>(9)?,
     }))
 }
 
@@ -465,13 +466,17 @@ pub async fn show_drive(
         .query_row(&format!("{DRIVE} WHERE d.id = ?"), [id], drive_json)
         .optional()?
         .ok_or_else(|| missing("Drive"))?;
-    let (gid, slug, name): (i64, String, String) = db.query_row(
-        "SELECT g.id, g.slug, g.name FROM groups g JOIN drives d ON d.group_id = g.id WHERE d.id = ?",
+    let (gid, slug, name, join): (i64, String, String, String) = db.query_row(
+        "SELECT g.id, g.slug, g.name, g.join_code FROM groups g JOIN drives d ON d.group_id = g.id WHERE d.id = ?",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     d["group"] = json!({ "slug": slug, "name": name });
-    d["role"] = json!(role(&db, gid, v.as_ref())?);
+    let role = role(&db, gid, v.as_ref())?;
+    if role.as_deref() == Some("organiser") {
+        d["join_code"] = json!(join);
+    }
+    d["role"] = json!(role);
     d["wall"] = wall(&db, "d.id", id)?.into();
     Ok(Json(d))
 }

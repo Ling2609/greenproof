@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, day, today, unreachable, useLoad, type Drive, type DrivePage as Page } from '../api'
 import { useMe } from '../me'
 import { keep } from '../outbox'
-import { Area, Confirm, Failed, Form, Input, Problem, Progress, Title, Wait, Wall } from '../ui'
+import { Area, Confirm, Failed, Form, Input, Problem, Progress, Qr, Title, Wait, Wall } from '../ui'
 
 export function DrivePage() {
   const { id } = useParams()
@@ -20,16 +20,23 @@ export function DrivePage() {
           <h1 className="mt-2">{d.title}</h1>
           <p className="mt-2 text-soft">{day(d.starts_on)} to {day(d.ends_on)}</p>
           {d.about && <p className="mt-4 max-w-xl text-lg whitespace-pre-line">{d.about}</p>}
-          <div className="mt-6 flex flex-wrap gap-3 empty:hidden">
+          <div className="no-print mt-6 flex flex-wrap gap-3 empty:hidden">
             {d.role && !soon && <Link className="btn-tag" to={`/d/${id}/send`}>Send proof</Link>}
-            {d.role === 'organiser' && <Link className="btn-quiet" to={`/d/${id}/edit`}>Edit drive</Link>}
+            {d.role === 'organiser' && (
+              <>
+                <Link className="btn-quiet" to={`/d/${id}/poster`}>Make a poster</Link>
+                <button className="btn-quiet" onClick={() => print()}>Print report</button>
+                <Link className="btn-quiet" to={`/d/${id}/edit`}>Edit drive</Link>
+              </>
+            )}
           </div>
-          {!d.role && <p className="mt-6">To take part, ask an organiser of {d.group.name} for an invite link.</p>}
+          {!d.role && <p className="no-print mt-6">To take part, ask an organiser of {d.group.name} for an invite link.</p>}
           {d.role && soon && <p className="mt-6 font-bold">You can send proof from {day(d.starts_on)}.</p>}
         </div>
         <div className="sheet">
           <Progress total={d.total} goal={d.goal} unit={d.unit} />
-          <p className="mt-3">From {d.proofs} approved {d.proofs === 1 ? 'proof' : 'proofs'}</p>
+          <p className="mt-3">{d.proofs === 0 ? 'No approved proof yet' : `From ${d.proofs} approved ${d.proofs === 1 ? 'proof' : 'proofs'} by ${d.people === 1 ? '1 person' : `${d.people} people`}`}</p>
+          <p className="mt-3 hidden text-sm print:block">Printed on {day(today())}. Each proof was a photo checked by an organiser. See the current numbers at {location.host}/d/{d.id}</p>
         </div>
       </header>
       <section>
@@ -67,6 +74,48 @@ export function NewDrive() {
           go(`/d/${id}`)
         }}><Fields /></Form>
       </div>
+    </div>
+  )
+}
+
+export function Poster() {
+  const { id } = useParams()
+  const { data: d, error, again } = useLoad<Page>(`/drives/${id}`)
+  if (error) return <Failed error={error} again={again} />
+  if (!d) return <Wait />
+  if (!d.join_code)
+    return (
+      <div className="page-narrow space-y-5">
+        <Title>Poster</Title>
+        <h1>Only organisers can make this poster</h1>
+        <p>It holds the invite to {d.group.name}.</p>
+        <Link className="btn" to={`/d/${id}`}>See the drive</Link>
+      </div>
+    )
+  const dates = d.starts_on === d.ends_on ? day(d.starts_on) : `${day(d.starts_on)} to ${day(d.ends_on)}`
+  return (
+    <div className="page-narrow">
+      <Title>{`Poster for ${d.title}`}</Title>
+      <div className="no-print mb-8 space-y-4">
+        <p>Put this up where people meet. Scanning it lets them join {d.group.name} and takes them straight to the form for this drive.</p>
+        <p>If you make a new invite link for the group, posters you already printed stop working.</p>
+        <button className="btn" onClick={() => print()}>Print poster</button>
+      </div>
+      <article className="overflow-hidden rounded-lg bg-white">
+        <div className="bg-tag px-7 pt-8 pb-6 print:px-10 print:pt-12 print:pb-9">
+          <p className="text-lg font-bold print:text-2xl">{d.group.name}</p>
+          <h1 className="mt-1 text-[clamp(2rem,1.4rem+3vw,3.2rem)] print:text-6xl">{d.title}</h1>
+          <p className="mt-2 text-lg print:text-2xl">{dates}</p>
+        </div>
+        <div className="grid items-center gap-7 p-7 sm:grid-cols-[13rem_1fr] print:grid-cols-1 print:justify-items-center print:gap-9 print:p-10 print:text-center">
+          <Qr className="size-52 print:size-[10cm]" label="QR code to join and send proof" text={`${location.origin}/join/${d.join_code}?d=${d.id}`} />
+          <div>
+            <h2 className="text-2xl print:text-4xl">Did your part? Scan and send a photo.</h2>
+            {d.about && <p className="mt-3 text-lg whitespace-pre-line print:text-2xl">{d.about}</p>}
+          </div>
+        </div>
+        <p className="px-7 pb-7 print:px-10 print:text-center print:text-lg">No signal here? Scan and sign up first where you have some. After that the form works without it, and your proof is sent when you're back online.</p>
+      </article>
     </div>
   )
 }
@@ -114,6 +163,15 @@ export function SendProof() {
         <h1>Join the group first</h1>
         <p>Only members of {d.group.name} can send proof to this drive. Ask an organiser for an invite link.</p>
         <Link className="btn" to={`/d/${id}`}>Back to the drive</Link>
+      </div>
+    )
+  if (d.starts_on > today())
+    return (
+      <div className="page-narrow space-y-5">
+        <Title>Send proof</Title>
+        <h1>This drive hasn't started</h1>
+        <p>You can send proof to {d.title} from {day(d.starts_on)}.</p>
+        <Link className="btn" to={`/d/${id}`}>See the drive</Link>
       </div>
     )
   const last = d.ends_on < today() ? d.ends_on : today()

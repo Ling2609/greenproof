@@ -148,6 +148,7 @@ pub async fn send(
     let app2 = app.clone();
     let code =
         off_thread(move || photo::read(&data).and_then(|p| save(&app2, &u, drive, claim, p))).await??;
+    tell_organisers(&app, &code)?;
     Ok(Json(json!({ "code": code })))
 }
 
@@ -254,7 +255,8 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
     let list = app
         .db()
         .prepare(
-            "SELECT p.code, p.status, p.amount, d.unit, p.done_on, d.title, g.name, p.review_note, p.has_photo, d.id
+            "SELECT p.code, p.status, p.amount, d.unit, p.done_on, d.title, g.name, p.review_note, p.has_photo, d.id,
+               p.person_name
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
              WHERE p.user_id = ? ORDER BY p.sent_at DESC, p.id DESC",
         )?
@@ -263,7 +265,7 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
                 "code": r.get::<_, String>(0)?, "status": r.get::<_, String>(1)?, "amount": r.get::<_, f64>(2)?,
                 "unit": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?, "drive": r.get::<_, String>(5)?,
                 "group": r.get::<_, String>(6)?, "review_note": r.get::<_, String>(7)?,
-                "has_photo": r.get::<_, bool>(8)?, "drive_id": r.get::<_, i64>(9)?,
+                "has_photo": r.get::<_, bool>(8)?, "drive_id": r.get::<_, i64>(9)?, "name": r.get::<_, Option<String>>(10)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -410,6 +412,88 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
     Ok(())
 }
 
+/// Emails the person who sent a proof what was decided, if they asked for that.
+fn tell_owner(app: &App, code: &str) -> Res<()> {
+    let found = app
+        .db()
+        .query_row(
+            "SELECT u.email, p.status, p.amount, d.unit, d.title, p.review_note, p.code, d.id
+             FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN users u ON u.id = p.user_id
+             WHERE p.code = ? AND u.notify = 1",
+            [tidy_code(code)],
+            |r| {
+                let what = format!(
+                    "{} {} for {}",
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?
+                );
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    what,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((to, status, what, why, code, drive)) = found else {
+        return Ok(());
+    };
+    let url = &app.set.url;
+    let (subject, text) = match status.as_str() {
+        "approved" => (
+            "Your proof is approved",
+            format!(
+                "An organiser approved your proof: {what}.\n\nSee it, share it or print the certificate:\n{url}/p/{code}\n"
+            ),
+        ),
+        "rejected" => (
+            "Your proof needs another look",
+            format!(
+                "An organiser didn't approve your proof: {what}.\n\nTheir reason: {why}\n\nSend a new photo:\n{url}/d/{drive}/send\n"
+            ),
+        ),
+        _ => (
+            "An approval was withdrawn",
+            format!(
+                "An organiser withdrew the approval of your proof: {what}.\n\nTheir reason: {why}\n\n{url}/p/{code}\n"
+            ),
+        ),
+    };
+    app.post(to, subject, text + &goodbye(url));
+    Ok(())
+}
+
+fn goodbye(url: &str) -> String {
+    format!("\nTurn these emails off: {url}/account\n")
+}
+
+/// Emails organisers when proof starts waiting: once per pile, not once per proof.
+fn tell_organisers(app: &App, code: &str) -> Res<()> {
+    let list = app
+        .db()
+        .prepare(
+            "SELECT u.email, g.name FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
+             JOIN members m ON m.group_id = g.id AND m.role = 'organiser' JOIN users u ON u.id = m.user_id
+             WHERE p.code = ? AND u.notify = 1 AND u.id IS NOT p.user_id
+               AND 1 = (SELECT count(*) FROM proofs o JOIN drives e ON e.id = o.drive_id
+                        WHERE e.group_id = g.id AND o.status = 'pending' AND o.user_id IS NOT u.id)",
+        )?
+        .query_map([code], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let url = &app.set.url;
+    for (to, group) in list {
+        let text = format!(
+            "Someone sent new proof to {group}. Check it here:\n{url}/review\n\nYou won't get another email about this group until you've cleared the list.\n"
+        );
+        app.post(to, "Proof is waiting for you", text + &goodbye(url));
+    }
+    Ok(())
+}
+
 pub async fn verdict(
     State(app): State<Arc<App>>,
     u: User,
@@ -420,6 +504,7 @@ pub async fn verdict(
         return Err(missing("Page"));
     }
     decide(&app, &u, &code, &verdict, q)?;
+    tell_owner(&app, &code)?;
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -49,6 +49,17 @@ pub struct App {
 }
 
 impl App {
+    /// Sends an email in the background. Does nothing if the site has no mail server.
+    pub fn post(&self, to: String, subject: &'static str, text: String) {
+        if let Some(mail) = self.set.mail.clone() {
+            tokio::spawn(async move {
+                if let Err(e) = mail.send(&to, subject, text).await {
+                    eprintln!("error: could not send \"{subject}\": {e}");
+                }
+            });
+        }
+    }
+
     pub fn open(data: PathBuf, set: Settings) -> Result<Arc<App>, String> {
         let photos = data.join("photos");
         std::fs::create_dir_all(&photos).map_err(|e| format!("cannot create {}: {e}", photos.display()))?;

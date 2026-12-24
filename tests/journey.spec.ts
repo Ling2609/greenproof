@@ -188,3 +188,39 @@ test('an organiser deletes a drive, then the group', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'My proof' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Short Lived' })).toBeHidden()
 })
+
+test('scanning a poster leads a newcomer to the form for that drive', async ({ page, browser }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/d/1')
+  await page.getByRole('link', { name: 'Make a poster' }).click()
+  await expect(page.getByRole('img', { name: 'QR code to join' })).toBeVisible()
+  const { join_code } = await (await page.request.get('/api/drives/1')).json()
+
+  const phone = await (await browser.newContext()).newPage()
+  expect((await (await phone.request.get('/api/drives/1')).json()).join_code).toBeUndefined()
+  await phone.goto(`/join/${join_code}?d=1`)
+  await phone.getByRole('link', { name: 'Create an account to join' }).click()
+  await phone.getByLabel('Name').fill('Mei')
+  await phone.getByLabel('Email').fill('mei@example.com')
+  await phone.getByLabel('Password').fill('yet another long one')
+  await phone.getByRole('button', { name: 'Create account' }).click()
+  await phone.getByRole('button', { name: 'Join' }).click()
+  await expect(phone.getByLabel('How many trees?')).toBeVisible()
+})
+
+test('proof cannot be sent before a drive starts', async ({ page }) => {
+  await signIn(page, 'member')
+  await page.route('**/api/drives/1', async (r) => r.fulfill({ json: { ...(await (await r.fetch()).json()), starts_on: '2999-01-01' } }))
+  await page.goto('/d/1/send')
+  await expect(page.getByRole('heading', { name: "This drive hasn't started" })).toBeVisible()
+})
+
+test('a summary adds up approved proof and leaves out the rest', async ({ page }) => {
+  await signIn(page, 'member')
+  await page.getByRole('link', { name: 'Print a summary' }).click()
+  await expect(page.getByText('1 approved proof')).toBeVisible()
+  await expect(page.getByText('24 trees').first()).toBeVisible()
+  await expect(page.getByText('kg of litter')).toBeHidden()
+  await page.getByLabel('To').fill('2020-01-01')
+  await expect(page.getByText('No approved proof between these dates.')).toBeVisible()
+})

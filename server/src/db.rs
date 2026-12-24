@@ -2,7 +2,8 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Each entry moves the database up one version. Only ever add to the end.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE users (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -91,7 +92,16 @@ CREATE TABLE anchors (
   digest TEXT NOT NULL,
   at TEXT NOT NULL
 );
-"];
+",
+    "
+ALTER TABLE users ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE confirms (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+",
+];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;

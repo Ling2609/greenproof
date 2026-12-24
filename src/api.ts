@@ -57,6 +57,7 @@ export type Role = 'organiser' | 'member' | null
 export type Me = {
   name: string
   email: string
+  notify: boolean
   groups: { slug: string; name: string; role: Role; waiting: number }[]
 }
 export type Drive = {
@@ -69,6 +70,7 @@ export type Drive = {
   ends_on: string
   total: number
   proofs: number
+  people: number
 }
 export type WallItem = { code: string; name: string | null; amount: number; unit: string; done_on: string; drive: string }
 export type Member = { id: number; name: string; email: string; role: Role; you: boolean }
@@ -82,7 +84,7 @@ export type Group = {
   join_code?: string
   members?: Member[]
 }
-export type DrivePage = Drive & { group: { slug: string; name: string }; role: Role; wall: WallItem[] }
+export type DrivePage = Drive & { group: { slug: string; name: string }; role: Role; wall: WallItem[]; join_code?: string }
 export type Status = 'pending' | 'approved' | 'rejected' | 'revoked'
 export type MyProof = {
   code: string
@@ -95,6 +97,7 @@ export type MyProof = {
   group: string
   review_note: string
   has_photo: boolean
+  name: string | null
 }
 export type LookAt =
   | { kind: 'date'; taken_on: string }

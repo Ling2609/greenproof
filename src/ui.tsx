@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
+import { encode } from 'uqr'
 import { ApiError, message, num, photo, type WallItem } from './api'
 import { useMe } from './me'
 
@@ -169,4 +170,11 @@ export function Progress({ total, goal, unit }: { total: number; goal: number | 
       )}
     </div>
   )
+}
+
+export function Qr({ text, label = 'QR code for this page', className = 'size-24' }: { text: string; label?: string; className?: string }) {
+  const { data, size } = encode(text, { border: 1 })
+  let d = ''
+  data.forEach((row, y) => row.forEach((on, x) => on && (d += `M${x} ${y}h1v1h-1z`)))
+  return <svg viewBox={`0 0 ${size} ${size}`} className={`shrink-0 ${className}`} role="img" aria-label={label} shapeRendering="crispEdges"><path d={d} fill="#000" /></svg>
 }

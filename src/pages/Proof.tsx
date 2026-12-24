@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { encode } from 'uqr'
 import { api, day, message, num, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
 import { canCheck, checkProof, sha256, type Facts, type Line } from '../check'
-import { Area, Confirm, Failed, Flag, Form, Title, Wait } from '../ui'
+import { Area, Confirm, Failed, Flag, Form, Qr, Title, Wait } from '../ui'
 
 export default function ProofPage() {
   const { code = '' } = useParams()
@@ -76,13 +75,6 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
       <Actions p={p} again={again} listed={listed} />
     </div>
   )
-}
-
-function Qr({ text }: { text: string }) {
-  const { data, size } = encode(text, { border: 1 })
-  let d = ''
-  data.forEach((row, y) => row.forEach((on, x) => on && (d += `M${x} ${y}h1v1h-1z`)))
-  return <svg viewBox={`0 0 ${size} ${size}`} className="size-24 shrink-0" role="img" aria-label="QR code for this page" shapeRendering="crispEdges"><path d={d} fill="#000" /></svg>
 }
 
 type Result = { lines: Line[]; entry: Facts | null }

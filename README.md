@@ -32,6 +32,9 @@ command after changing the server.
    photos whose stored date doesn't fit. The organiser can correct the amount, approve, or reject with a reason.
 5. Approving writes an entry to the **public record**.
 
+For the day itself, a drive has a printable poster: scanning its QR code signs people up and opens the form for that
+drive. Members can print a summary of everything they had approved, and organisers a report of a drive.
+
 No signal at the site? The website opens without a connection once someone has signed in on that phone, and proof waits
 there until it can be sent.
 
@@ -69,7 +72,7 @@ These are optional, in the same `.env` file:
 | Setting | What it does |
 | --- | --- |
 | `SIGNUPS=invited` | New people need a group's invite link, and only organisers can start more groups. Good for a single club |
-| `SMTP_URL`, `MAIL_FROM` | Lets people reset a forgotten password by email. See `.env.example` |
+| `SMTP_URL`, `MAIL_FROM` | Lets people reset a forgotten password by email, and hear when their proof is checked if they turn that on. See `.env.example` |
 
 ### Looking after it
 
