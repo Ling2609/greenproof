@@ -1,5 +1,6 @@
 services:
   greenproof:
+    image: greenproof
     build: .
     restart: unless-stopped
     environment:

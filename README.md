@@ -90,6 +90,31 @@ Put `docker compose exec greenproof` in front of these.
 
 To update, run `git pull` and `docker compose up -d --build`. The database upgrades itself; make a backup first.
 
+### Free for students, on Azure
+
+[Azure for Students](https://azure.microsoft.com/free/students) needs no bank card. It gives full-time university
+students (18 or older) $100 of credit a year. The server size below has free hours for the first 12 months. The credit
+covers what isn't free, such as the public address. If the credit runs out, Azure switches the site off.
+
+GitHub builds GreenProof after each change to `main`, so this small server only has to download it.
+
+1. In the [Azure portal](https://portal.azure.com), search for **Policy**, open **Assignments**, then **Allowed resource
+   deployment regions**. Student accounts can only use the regions listed there. Pick the nearest.
+2. Create a **virtual machine** in that region: Ubuntu Server 24.04 LTS (x64), size **B2ats v2**, no infrastructure
+   redundancy, a 64 GiB Premium SSD, inbound ports **80** and **443**, and auto-shutdown off.
+3. On its overview page, click **Not configured** beside **DNS name**, and choose a name. This is your free domain, such as
+   `my-club.southeastasia.cloudapp.azure.com`.
+4. Under **Operations**, open **Run command**, then **RunShellScript**. Run this with your own domain at the end:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/Ling2609/greenproof/main/deploy/setup.sh | bash -s -- my-club.southeastasia.cloudapp.azure.com
+   ```
+
+5. Open your domain and create the first account straight away. After that, people need a group's invite link to join.
+
+To update, run the same command again. It makes a backup on the server first, but that is lost if the server is, so copy
+one somewhere else now and then. The same command works on any Ubuntu server. Its settings are in `/opt/greenproof/.env`.
+
 ## Timestamp the record on Sui
 
 This is optional, and only the person running the site needs a wallet. It uses the
