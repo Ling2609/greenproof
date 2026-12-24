@@ -1,0 +1,22 @@
+services:
+  greenproof:
+    image: greenproof
+    build: .
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: https://${DOMAIN:?Put DOMAIN=your.domain in a file called .env}
+      TRUST_PROXY: 1
+      SIGNUPS: ${SIGNUPS:-open}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    volumes: ["data:/data"]
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [greenproof]
+    command: caddy reverse-proxy --from ${DOMAIN} --to greenproof:3001
+    ports: ["80:80", "443:443"]
+    volumes: ["certificates:/data"]
+volumes:
+  data:
+  certificates:

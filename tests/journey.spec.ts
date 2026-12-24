@@ -1,0 +1,261 @@
+import { expect, test } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { signIn } from './helpers'
+
+const PHOTO = 'server/demo/seedlings.jpg'
+
+test('a new group, from its first drive to a verified certificate', async ({ browser }) => {
+  const organiser = await (await browser.newContext()).newPage()
+  const member = await (await browser.newContext()).newPage()
+  const visitor = await (await browser.newContext()).newPage()
+
+  // The organiser signs up, starts a group and a drive.
+  await organiser.goto('/')
+  await organiser.getByRole('link', { name: 'Create an account' }).click()
+  await organiser.getByLabel('Name').fill('Aisyah')
+  await organiser.getByLabel('Email').fill('aisyah@example.com')
+  await organiser.getByLabel('Password').fill('a long password')
+  await organiser.getByRole('button', { name: 'Create account' }).click()
+  await organiser.getByRole('link', { name: 'Start a group' }).click()
+  await organiser.getByLabel('Group name').fill('Taman Kita')
+  await organiser.getByRole('button', { name: 'Start group' }).click()
+  await organiser.getByRole('link', { name: 'Start a drive' }).click()
+  await organiser.getByLabel('Name').fill('Herb garden')
+  await organiser.getByLabel("What you're counting").fill('plants')
+  await organiser.getByLabel('Goal (optional)').fill('50')
+  await organiser.getByRole('button', { name: 'Start drive' }).click()
+  await expect(organiser.getByRole('heading', { name: 'Herb garden' })).toBeVisible()
+  await organiser.getByRole('link', { name: 'Taman Kita' }).click()
+  const invite = await organiser.getByLabel('Invite link').inputValue()
+
+  // A member follows the invite, which survives creating an account.
+  await member.goto(invite)
+  await member.getByRole('link', { name: 'Create an account to join' }).click()
+  await member.getByLabel('Name').fill('Jun Hao')
+  await member.getByLabel('Email').fill('junhao@example.com')
+  await member.getByLabel('Password').fill('another long one')
+  await member.getByRole('button', { name: 'Create account' }).click()
+  await member.getByRole('button', { name: 'Join' }).click()
+  await member.getByRole('link', { name: 'Send proof' }).click()
+
+  // Forgetting the photo is explained, and nothing typed is lost.
+  await member.getByLabel('How many plants?').fill('12')
+  await member.getByRole('button', { name: 'Send proof' }).click()
+  await expect(member.getByRole('alert')).toHaveText('Add a photo first.')
+  await expect(member.getByLabel('How many plants?')).toHaveValue('12')
+  await member.getByLabel('Photo', { exact: true }).setInputFiles(PHOTO)
+  await expect(member.getByAltText('The photo you chose')).toBeVisible()
+  await expect(member.getByRole('alert')).toBeHidden()
+  await member.getByRole('button', { name: 'Send proof' }).click()
+  await expect(member.getByRole('heading', { name: 'Sent. Now an organiser checks it.' })).toBeVisible()
+  const link = member.url()
+
+  await visitor.goto(link)
+  await expect(visitor.getByRole('heading', { name: "This page doesn't exist" })).toBeVisible()
+  await expect(visitor.getByText('probably still waiting to be checked')).toBeVisible()
+
+  // The organiser corrects the amount and approves.
+  await organiser.getByRole('link', { name: 'My proof' }).click()
+  await organiser.getByRole('link', { name: 'Review 1 waiting' }).click()
+  await organiser.getByLabel('Amount (plants)').fill('10')
+  await organiser.getByLabel('Why did you change it?').fill('I count 10 pots')
+  await organiser.getByRole('button', { name: 'Approve' }).click()
+  await expect(organiser.getByRole('heading', { name: 'Nothing to review' })).toBeVisible()
+  await expect(organiser.getByRole('link', { name: 'Review', exact: true })).toBeVisible()
+
+  // The member is told about the change, and nobody else is.
+  const change = 'You sent 12. The organiser changed it to 10: “I count 10 pots”'
+  await member.goto('/')
+  await expect(member.getByText(change)).toBeVisible()
+  await member.goto(link)
+  await expect(member.getByText(change)).toBeVisible()
+
+  // Anyone with the link can now verify it, including against the original file.
+  await visitor.goto(link)
+  await expect(visitor.getByRole('heading', { name: '10 plants' })).toBeVisible()
+  await expect(visitor.getByText('I count 10 pots')).toBeHidden()
+  await expect(visitor.getByRole('heading', { name: 'This proof checks out' })).toBeVisible()
+  await expect(visitor.getByText('The photo matches the record.')).toBeVisible()
+  await visitor.getByLabel('Original photo').setInputFiles(PHOTO)
+  await expect(visitor.getByText('This is the original photo that was sent.')).toBeVisible()
+  await visitor.getByLabel('Original photo').setInputFiles('server/demo/river.jpg')
+  await expect(visitor.getByText('This file is not the one that was sent.')).toBeVisible()
+
+  // Withdrawing the approval shows on the same page.
+  await organiser.goto(link)
+  await organiser.getByRole('button', { name: 'Withdraw approval…' }).click()
+  await organiser.getByLabel('Why are you withdrawing it?').fill('Counted twice')
+  await organiser.getByRole('button', { name: 'Withdraw approval' }).click()
+  await expect(organiser.getByRole('heading', { name: 'This approval was withdrawn' })).toBeVisible()
+  await visitor.reload()
+  await expect(visitor.getByRole('heading', { name: 'This proof does not check out' })).toBeVisible()
+})
+
+test('rejecting asks for a reason and tells the member', async ({ page }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/review')
+  await expect(page.getByText("Exactly the same photo as Tan Wei Jie's proof")).toBeVisible()
+  const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Tan Wei Jie' }) })
+  await card.getByRole('button', { name: 'Reject…' }).click()
+  await card.getByLabel('What should Tan Wei Jie fix?').fill('Show every bag')
+  await card.getByRole('button', { name: 'Reject', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '1 proof to review' })).toBeVisible()
+  await page.getByRole('link', { name: 'Account' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signIn(page, 'member')
+  await expect(page.getByText('“Show every bag”')).toBeVisible()
+})
+
+test('a certificate code can be typed in from paper', async ({ page, request }) => {
+  const drive = await (await request.get('/api/drives/1')).json()
+  const code: string = drive.wall[0].code
+  await page.goto('/')
+  await page.getByLabel('Proof code').fill(code.toLowerCase().replace(/(.{4})/g, '$1 '))
+  await page.getByRole('button', { name: 'Check' }).click()
+  await expect(page.getByRole('heading', { name: 'This proof checks out' })).toBeVisible()
+})
+
+test('a changed record or page is caught in the browser', async ({ page, request }) => {
+  const record = await (await request.get('/api/record')).json()
+  const drive = await (await request.get('/api/drives/1')).json()
+
+  record.entries[1].body = record.entries[1].body.replace('31', '310')
+  await page.route('**/api/record', (r) => r.fulfill({ json: record }))
+  await page.goto('/record')
+  await expect(page.getByRole('heading', { name: 'The record has been tampered with' })).toBeVisible()
+  await expect(page.getByText('Entry 2 has been changed.')).toBeVisible()
+  await page.unroute('**/api/record')
+
+  const path = `/api/proofs/${drive.wall[0].code}`
+  const proof = await (await request.get(path)).json()
+  await page.route('**' + path, (r) => r.fulfill({ json: { ...proof, name: 'Someone Else', amount: 4000 } }))
+  await page.goto(`/p/${proof.code}`)
+  await expect(page.getByText('The amount or date is different from the record.')).toBeVisible()
+  await expect(page.getByText('The name is different from the record.')).toBeVisible()
+})
+
+test('a timestamp on Sui is shown, and one that does not match is caught', async ({ page, request }) => {
+  const record = await (await request.get('/api/record')).json()
+  const { seq, hash } = record.entries[2]
+  const anchor = { seq, hash, network: 'testnet', digest: 'abc', at: '2026-01-02T03:04:05Z' }
+  await page.route('**/api/record', (r) => r.fulfill({ json: { ...record, anchors: [anchor] } }))
+  await page.goto('/record')
+  await expect(page.getByRole('link', { name: 'Open the transaction' })).toHaveAttribute('href', /testnet\/tx\/abc/)
+  await expect(page.getByRole('heading', { name: 'intact' })).toBeVisible()
+  await page.unroute('**/api/record')
+  await page.route('**/api/record', (r) =>
+    r.fulfill({ json: { ...record, anchors: [{ ...anchor, hash: 'f'.repeat(64) }] } }),
+  )
+  await page.reload()
+  await expect(page.getByText(`Entry ${seq} does not match its timestamp.`)).toBeVisible()
+})
+
+test('typed text is never run as code', async ({ page }) => {
+  let ran = false
+  page.on('dialog', (d) => {
+    ran = true
+    return d.dismiss()
+  })
+  await signIn(page, 'organiser')
+  await page.goto('/groups/new')
+  const name = '<img src=x onerror=alert(1)>'
+  await page.getByLabel('Group name').fill(name)
+  await page.getByRole('button', { name: 'Start group' }).click()
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+  expect(ran).toBe(false)
+  await page.goto('/signin?next=//evil.example')
+  await expect(page).toHaveURL(/localhost:\d+\/$/)
+})
+
+test('the spreadsheet downloads with everything in it', async ({ page }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/g/kelab-alam-hijau')
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: 'Download spreadsheet' }).click(),
+  ])
+  const csv = readFileSync(await file.path(), 'utf8')
+  expect(file.suggestedFilename()).toBe('kelab-alam-hijau-proofs.csv')
+  expect(csv.trim().split('\r\n')).toHaveLength(9)
+})
+
+test('an organiser deletes a drive, then the group', async ({ page }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/groups/new')
+  await page.getByLabel('Group name').fill('Short Lived')
+  await page.getByRole('button', { name: 'Start group' }).click()
+  await page.getByRole('link', { name: 'Start a drive' }).click()
+  await page.getByLabel('Name').fill('A mistake')
+  await page.getByLabel("What you're counting").fill('trees')
+  await page.getByRole('button', { name: 'Start drive' }).click()
+  await page.getByRole('link', { name: 'Edit drive' }).click()
+  await page.getByRole('button', { name: 'Delete drive' }).click()
+  await page.getByRole('button', { name: 'Delete drive' }).click()
+  await expect(page.getByRole('heading', { name: 'Short Lived' })).toBeVisible()
+  await expect(page.getByText('A mistake')).toBeHidden()
+  await page.getByText('Delete this group').first().click()
+  await page.getByLabel('Type Short Lived to confirm').fill('Short Lived')
+  await page.getByRole('button', { name: 'Delete this group' }).click()
+  await expect(page.getByRole('heading', { name: 'My proof' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Short Lived' })).toBeHidden()
+})
+
+test('scanning a poster leads a newcomer to the form for that drive', async ({ page, browser }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/d/1')
+  await page.getByRole('link', { name: 'Make a poster' }).click()
+  await expect(page.getByRole('img', { name: 'QR code to join' })).toBeVisible()
+  const { join_code } = await (await page.request.get('/api/drives/1')).json()
+
+  const phone = await (await browser.newContext()).newPage()
+  expect((await (await phone.request.get('/api/drives/1')).json()).join_code).toBeUndefined()
+  await phone.goto(`/join/${join_code}?d=1`)
+  await phone.getByRole('link', { name: 'Create an account to join' }).click()
+  await phone.getByLabel('Name').fill('Mei')
+  await phone.getByLabel('Email').fill('mei@example.com')
+  await phone.getByLabel('Password').fill('yet another long one')
+  await phone.getByRole('button', { name: 'Create account' }).click()
+  await phone.getByRole('button', { name: 'Join' }).click()
+  await expect(phone.getByLabel('How many trees?')).toBeVisible()
+})
+
+test('proof cannot be sent before a drive starts', async ({ page }) => {
+  await signIn(page, 'organiser')
+  const made = await page.request.post('/api/groups/kelab-alam-hijau/drives', {
+    data: { title: 'Next year', about: '', unit: 'trees', goal: null, starts_on: '2999-01-01', ends_on: '2999-01-02' },
+  })
+  await page.goto(`/d/${(await made.json()).id}/send`)
+  await expect(page.getByRole('heading', { name: "This drive hasn't started" })).toBeVisible()
+})
+
+test('a summary adds up approved proof and leaves out the rest', async ({ page }) => {
+  await signIn(page, 'member')
+  await page.getByRole('link', { name: 'Print a summary' }).click()
+  await expect(page.getByText('1 approved proof')).toBeVisible()
+  await expect(page.getByText('24 trees').first()).toBeVisible()
+  await expect(page.getByText('kg of litter')).toBeHidden()
+  await page.getByLabel('To').fill('2020-01-01')
+  await expect(page.getByText('No approved proof between these dates.')).toBeVisible()
+})
+
+test('approving at the bottom of a phone screen shows that it worked', async ({ browser }) => {
+  const page = await (await browser.newContext({ viewport: { width: 390, height: 700 } })).newPage()
+  await signIn(page, 'member')
+  // Extra bytes make each photo new to the server, so other tests can still send the originals.
+  for (const n of ['a', 'b', 'c']) {
+    const sent = await page.request.post('/api/drives/1/proofs', {
+      multipart: {
+        amount: '2',
+        done_on: new Date().toISOString().slice(0, 10),
+        note: '',
+        photo: { name: 'x.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([readFileSync(PHOTO), Buffer.from(n)]) },
+      },
+    })
+    expect(sent.ok()).toBe(true)
+  }
+  await page.request.post('/api/signout', { data: {} })
+  await signIn(page, 'organiser')
+  await page.goto('/review')
+  await page.getByRole('button', { name: 'Approve' }).last().click()
+  await expect(page.getByText("Approved Tan Wei Jie's proof.")).toBeInViewport()
+})
