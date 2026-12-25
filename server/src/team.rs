@@ -26,16 +26,26 @@ pub fn has(c: &Connection, proof: i64, user: i64) -> rusqlite::Result<bool> {
 }
 
 /// Everyone on it besides the sender. A person who took their name off has none.
-pub fn list(c: &Connection, proof: i64, viewer: Option<&User>) -> rusqlite::Result<Vec<Value>> {
-    c.prepare("SELECT id, name, salt, user_id FROM team WHERE proof_id = ? ORDER BY id")?
-        .query_map([proof], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?, "name": r.get::<_, Option<String>>(1)?,
-                "salt": r.get::<_, Option<String>>(2)?,
-                "you": viewer.is_some_and(|v| r.get(3) == Ok(Some(v.id))),
-            }))
-        })?
-        .collect()
+/// Organisers also get emails, to tell apart two people with the same name.
+pub fn list(
+    c: &Connection,
+    proof: i64,
+    viewer: Option<&User>,
+    organiser: bool,
+) -> rusqlite::Result<Vec<Value>> {
+    c.prepare(
+        "SELECT t.id, t.name, t.salt, t.user_id, u.email FROM team t LEFT JOIN users u ON u.id = t.user_id
+         WHERE t.proof_id = ? ORDER BY t.id",
+    )?
+    .query_map([proof], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?, "name": r.get::<_, Option<String>>(1)?,
+            "salt": r.get::<_, Option<String>>(2)?,
+            "email": if organiser { r.get::<_, Option<String>>(4)? } else { None },
+            "you": viewer.is_some_and(|v| r.get(3) == Ok(Some(v.id))),
+        }))
+    })?
+    .collect()
 }
 
 /// How the team goes into the public record: one hash for each person.
@@ -47,14 +57,41 @@ pub fn hashes(c: &Connection, proof: i64) -> rusqlite::Result<Vec<String>> {
         .collect()
 }
 
-/// Someone sending a rejected proof again keeps the people who were on it.
-pub fn carry_over(c: &Connection, from: &str, to: &str, owner: i64) -> rusqlite::Result<usize> {
+/// The ids of everyone on it, to notice a change between looking and approving.
+pub fn ids(c: &Connection, proof: i64) -> rusqlite::Result<Vec<i64>> {
+    c.prepare("SELECT id FROM team WHERE proof_id = ? ORDER BY id")?
+        .query_map([proof], |r| r.get(0))?
+        .collect()
+}
+
+/// Someone sending a rejected proof again keeps the people who were on it and are
+/// still in the group. Each gets a new salt: with the old one, a name taken off one
+/// proof could be worked out from the other.
+pub fn carry_over(c: &Connection, from: i64, to: i64) -> rusqlite::Result<()> {
+    let people = c
+        .prepare(
+            "SELECT t.user_id, t.name FROM team t JOIN proofs p ON p.id = t.proof_id JOIN drives d ON d.id = p.drive_id
+             JOIN members m ON m.group_id = d.group_id AND m.user_id = t.user_id
+             WHERE t.proof_id = ? ORDER BY t.id",
+        )?
+        .query_map([from], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (user, name) in people {
+        c.execute(
+            "INSERT INTO team (proof_id, user_id, name, salt) VALUES (?,?,?,?)",
+            params![to, user, name, token()],
+        )?;
+    }
+    Ok(())
+}
+
+/// Someone who leaves a group comes off its proof that isn't approved yet.
+pub fn leave(c: &Connection, group: i64, user: i64) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO team (proof_id, user_id, name, salt)
-         SELECT n.id, t.user_id, t.name, t.salt FROM proofs n JOIN proofs o ON o.drive_id = n.drive_id
-         JOIN team t ON t.proof_id = o.id
-         WHERE n.code = ?2 AND o.code = ?1 AND o.user_id = ?3 AND o.status = 'rejected' ORDER BY t.id",
-        params![from, to, owner],
+        "DELETE FROM team WHERE user_id = ?2 AND proof_id IN
+           (SELECT p.id FROM proofs p JOIN drives d ON d.id = p.drive_id
+            WHERE d.group_id = ?1 AND p.status IN ('pending','rejected'))",
+        [group, user],
     )
 }
 
@@ -98,7 +135,7 @@ pub async fn show(State(app): State<Arc<App>>, u: User, Path(code): Path<String>
             }))
         },
     )?;
-    out["open"] = json!(p.status == "pending");
+    out["status"] = json!(p.status);
     out["on_it"] = json!(p.user == Some(u.id) || has(&db, p.id, u.id)?);
     Ok(Json(out))
 }
@@ -113,6 +150,17 @@ pub async fn add_me(State(app): State<Arc<App>>, u: User, Path(code): Path<Strin
     }
     if p.user == Some(u.id) {
         return Err(bad("You sent this proof, so your name is already on it."));
+    }
+    let others: i64 = db.query_row(
+        "SELECT count(*) FROM members m WHERE m.group_id = ?1 AND m.role = 'organiser' AND m.user_id <> ?2
+           AND m.user_id IS NOT ?3 AND NOT EXISTS (SELECT 1 FROM team t WHERE t.proof_id = ?4 AND t.user_id = m.user_id)",
+        params![p.group, u.id, p.user, p.id],
+        |r| r.get(0),
+    )?;
+    if others == 0 && role(&db, p.group, Some(&u))?.as_deref() == Some("organiser") {
+        return Err(conflict(
+            "You are the only organiser left who can check this proof, so you can't be on it too.",
+        ));
     }
     let n: i64 = db.query_row("SELECT count(*) FROM team WHERE proof_id = ?", [p.id], |r| {
         r.get(0)

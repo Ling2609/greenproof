@@ -1,5 +1,5 @@
-import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
-import { Link, Navigate, useLocation } from 'react-router-dom'
+import { useEffect, useId, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { encode } from 'uqr'
 import { ApiError, message, num, others, photo, type WallItem } from './api'
 import { useMe } from './me'
@@ -47,7 +47,8 @@ export function Input({ label, hint, ...rest }: Common & InputHTMLAttributes<HTM
   return (
     <div>
       <label htmlFor={id} className="mb-1 block font-bold">{label}</label>
-      <input id={id} className="field" aria-describedby={hint ? id + 'h' : undefined} {...rest} />
+      {/* Scrolling past a number must not change it. */}
+      <input id={id} className="field" onWheel={rest.type === 'number' ? (e) => e.currentTarget.blur() : undefined} aria-describedby={hint ? id + 'h' : undefined} {...rest} />
       {hint && <p id={id + 'h'} className="mt-1 text-sm text-soft">{hint}</p>}
     </div>
   )
@@ -103,9 +104,18 @@ export function Form(p: {
 /** A button that asks once more, in place, before doing something. */
 export function Confirm(p: { label: string; question: string; yes: string; run: () => Promise<unknown>; look?: string }) {
   const [asking, setAsking] = useState(false)
-  if (!asking) return <button className={p.look ?? 'btn-quiet'} onClick={() => setAsking(true)}>{p.label}</button>
+  const box = useRef<HTMLDivElement>(null)
+  const start = useRef<HTMLButtonElement>(null)
+  const was = useRef(false)
+  useEffect(() => {
+    // The button that had focus is gone, so focus moves to what replaced it.
+    if (asking) box.current?.focus()
+    else if (was.current) start.current?.focus()
+    was.current = asking
+  }, [asking])
+  if (!asking) return <button ref={start} className={p.look ?? 'btn-quiet'} onClick={() => setAsking(true)}>{p.label}</button>
   return (
-    <div className="w-full rounded-md bg-mist p-4">
+    <div ref={box} tabIndex={-1} role="group" aria-label={p.question} className="w-full rounded-md bg-mist p-4 outline-none">
       <p className="mb-3">{p.question}</p>
       <Form
         look="btn-stop"
@@ -126,7 +136,7 @@ export function SignedIn({ children }: { children: ReactNode }) {
   const { me } = useMe()
   const at = useLocation()
   if (me === undefined) return <Wait />
-  if (me === null) return <Navigate to={`/signin?next=${encodeURIComponent(at.pathname)}`} replace />
+  if (me === null) return <Navigate to={`/signin?next=${encodeURIComponent(at.pathname + at.search)}`} replace />
   return children
 }
 
@@ -165,7 +175,7 @@ export function CopyLink({ label, url }: { label: string; url: string }) {
 }
 
 /** Says that something worked, and stays on screen however far down the page someone is. */
-export const Said = ({ children }: { children: string }) => (
+export const Said = ({ children }: { children: ReactNode }) => (
   <p role="status" className="sticky top-3 z-10 rounded-md bg-leaf px-4 pt-3 pb-2.5 font-bold text-white shadow-lg empty:hidden">{children}</p>
 )
 
@@ -215,4 +225,23 @@ export function Qr({ text, label = 'QR code for this page', className = 'size-24
   let d = ''
   data.forEach((row, y) => row.forEach((on, x) => on && (d += `M${x} ${y}h1v1h-1z`)))
   return <svg viewBox={`0 0 ${size} ${size}`} className={`shrink-0 ${className}`} role="img" aria-label={label} shapeRendering="crispEdges"><path d={d} fill="#000" /></svg>
+}
+
+/** For a code printed on a certificate or a summary. */
+export function CodeBox() {
+  const go = useNavigate()
+  const id = useId()
+  const [code, setCode] = useState('')
+  function look(e: FormEvent) {
+    e.preventDefault()
+    const c = code.replace(/[^a-z0-9]/gi, '')
+    if (c) go(`/p/${c}`)
+  }
+  return (
+    <form onSubmit={look} className="mt-4 flex gap-2">
+      <label className="sr-only" htmlFor={id}>Proof code</label>
+      <input id={id} className="field min-w-0 uppercase placeholder:text-soft" placeholder="XXXX-XXXX-XXXX" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} />
+      <button className="btn">Check</button>
+    </form>
+  )
 }

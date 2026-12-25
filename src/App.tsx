@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, NavLink, Route, Routes, useLocation, useNavigationType } from 'react-router-dom'
 import { api, ApiError, type Me } from './api'
 import { MeContext } from './me'
 import { Offline } from './Offline'
@@ -20,7 +20,8 @@ const tab = ({ isActive }: { isActive: boolean }) =>
 
 export default function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined)
-  const { pathname } = useLocation()
+  const { pathname, key } = useLocation()
+  const how = useNavigationType()
   const refresh = useCallback(() => api<Me | null>('/me').then(setMe, () => setMe((m) => m ?? null)), [])
   useEffect(() => {
     refresh()
@@ -31,8 +32,27 @@ export default function App() {
     return () => window.removeEventListener('focus', refresh)
   }, [refresh])
   useEffect(() => {
+    const seen = () => sessionStorage.setItem('at ' + key, String(scrollY))
+    addEventListener('scroll', seen, { passive: true })
+    return () => removeEventListener('scroll', seen)
+  }, [key])
+  useEffect(() => {
+    const y = how === 'POP' ? Number(sessionStorage.getItem('at ' + key)) : 0
+    if (y) {
+      // Going back: wait until the page is long enough again, but not for ever.
+      const until = Date.now() + 2000
+      const t = setInterval(() => {
+        if (document.documentElement.scrollHeight - innerHeight >= y || Date.now() > until) {
+          clearInterval(t)
+          window.scrollTo(0, y)
+        }
+      }, 50)
+      return () => clearInterval(t)
+    }
     // Braces matter: newer browsers return a promise here, which React would take for a cleanup function.
     window.scrollTo(0, 0)
+    // Only a new page moves the view, not a new address for the same one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname])
 
   const organises = me?.groups.some((g) => g.role === 'organiser')

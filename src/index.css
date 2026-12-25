@@ -33,7 +33,7 @@
 
 @layer components {
   .btn, .btn-tag, .btn-quiet, .btn-stop {
-    @apply inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border-2 px-5 pt-0.5 font-bold disabled:opacity-55;
+    @apply inline-flex min-h-11 shrink-0 items-center max-w-full justify-center gap-2 rounded-md border-2 px-5 pt-0.5 text-center font-bold disabled:opacity-55;
   }
   .btn { @apply border-leaf bg-leaf text-white hover:border-leaf-2 hover:bg-leaf-2; }
   .btn-tag { @apply border-tag bg-tag text-ink hover:border-tag-2 hover:bg-tag-2; }

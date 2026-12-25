@@ -1,6 +1,6 @@
 use crate::{
     App, auth,
-    error::{denied, missing},
+    error::{Fail, denied, missing},
     groups, preview, proofs, team,
 };
 use axum::{
@@ -105,6 +105,14 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
     } else {
         next.run(req).await
     };
+    // Requests the framework itself turns away get the same shape of answer as the rest.
+    let plain = |h: &HeaderMap| {
+        h.get(header::CONTENT_TYPE)
+            .is_none_or(|t| t.as_bytes().starts_with(b"text/plain"))
+    };
+    if api && (res.status().is_client_error() || res.status().is_server_error()) && plain(res.headers()) {
+        res = Fail(res.status(), "That request could not be understood.".into()).into_response();
+    }
     let h = res.headers_mut();
     let mut set = |k: &'static str, v: &'static str| h.insert(k, HeaderValue::from_static(v));
     set(

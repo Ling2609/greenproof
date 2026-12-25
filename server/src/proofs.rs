@@ -4,11 +4,11 @@ use crate::{
     error::{Fail, Res, bad, broken, conflict, denied, missing},
     groups::role,
     off_thread, photo, record, team,
-    util::{amount, code, latest_today, now, parse_date, text, tidy_code},
+    util::{amount, code, latest_today, long_text, now, parse_date, tidy_code},
 };
 use axum::{
     Json,
-    extract::{Multipart, Path, State},
+    extract::{Multipart, Path, Query, State},
     http::header,
     response::IntoResponse,
 };
@@ -47,6 +47,8 @@ pub struct Claim {
     pub is_public: bool,
     /// The rejected proof that this one replaces.
     pub again: Option<String>,
+    /// Made up by the sender's phone. The same key again means the same proof again.
+    pub key: Option<String>,
 }
 
 /// Saves a proof that is waiting to be checked.
@@ -59,7 +61,7 @@ pub fn save(
     before: Option<photo::Photo>,
 ) -> Res<String> {
     let amount = amount(claim.amount)?;
-    let note = text("The note", &claim.note, 0, 500)?;
+    let note = long_text("The note", &claim.note, 0, 500)?;
     let done = parse_date(&claim.done_on).ok_or_else(|| bad("Pick the day you did it."))?;
     if done > latest_today() {
         return Err(bad("That day hasn't happened yet. Pick the day you did it."));
@@ -80,6 +82,36 @@ pub fn save(
         return Err(bad(format!(
             "This drive runs from {starts} to {ends}. Pick a day in between."
         )));
+    }
+    if let Some(key) = &claim.key {
+        let sent = db
+            .query_row(
+                "SELECT code FROM proofs WHERE user_id = ? AND send_key = ?",
+                params![u.id, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(code) = sent {
+            return Ok(code);
+        }
+    }
+    let old: Option<i64> = match &claim.again {
+        Some(old) => db
+            .query_row(
+                "SELECT id FROM proofs WHERE code = ? AND user_id = ? AND drive_id = ? AND status = 'rejected'",
+                params![tidy_code(old), u.id, drive],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    if db
+        .prepare("SELECT 1 FROM proofs o JOIN proofs n ON n.code = o.next_code WHERE o.id = ?")?
+        .exists([old])?
+    {
+        return Err(conflict(
+            "You already sent this proof again. Look for it on My proof.",
+        ));
     }
     let again = db
         .prepare(
@@ -104,13 +136,13 @@ pub fn save(
             Ok(db.execute(
                 "INSERT INTO proofs (code, drive_id, user_id, person_name, person_salt, amount, note, done_on,
                    is_public, photo_sha, copy_sha, look, taken_on, sent_at,
-                   before_sha, before_copy, before_look)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   before_sha, before_copy, before_look, send_key)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![
                     code, drive, u.id, u.name, crate::util::token(), amount, note, claim.done_on,
                     claim.is_public, p.photo_sha, p.copy_sha, format!("{:016x}", p.look), p.taken_on, now(),
                     before.as_ref().map(|b| &b.photo_sha), before.as_ref().map(|b| &b.copy_sha),
-                    before.as_ref().map(|b| format!("{:016x}", b.look))
+                    before.as_ref().map(|b| format!("{:016x}", b.look)), claim.key
                 ],
             )?)
         });
@@ -118,8 +150,9 @@ pub fn save(
         remove_files(app, &code);
         return Err(e);
     }
-    if let Some(old) = &claim.again {
-        crate::team::carry_over(&db, &tidy_code(old), &code, u.id)?;
+    if let Some(old) = old {
+        team::carry_over(&db, old, db.last_insert_rowid())?;
+        db.execute("UPDATE proofs SET next_code = ? WHERE id = ?", params![code, old])?;
     }
     Ok(code)
 }
@@ -137,6 +170,7 @@ pub async fn send(
         done_on: String::new(),
         is_public: false,
         again: None,
+        key: None,
     };
     let (mut data, mut before) = (None, None);
     let too_big = || {
@@ -169,6 +203,7 @@ pub async fn send(
             "done_on" => claim.done_on = v,
             "is_public" => claim.is_public = v == "true",
             "again" => claim.again = Some(v),
+            "key" => claim.key = Some(v).filter(|k| (16..=64).contains(&k.len())),
             _ => {}
         }
     }
@@ -239,7 +274,7 @@ pub async fn show(
     let mut out = db.query_row(
         "SELECT p.person_name, p.person_salt, p.amount, d.unit, p.note, p.done_on, p.has_photo, p.photo_sha,
            p.copy_sha, p.review_note, p.sent_at, p.reviewed_at, d.id, d.title, g.slug, g.name, p.is_public, p.claimed,
-           p.before_sha, p.before_copy
+           p.before_sha, p.before_copy, (SELECT n.code FROM proofs n WHERE n.code = p.next_code)
          FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id WHERE p.id = ?",
         [p.id],
         |r| {
@@ -255,17 +290,21 @@ pub async fn show(
                 "group": { "slug": r.get::<_, String>(14)?, "name": r.get::<_, String>(15)? },
                 "is_public": r.get::<_, bool>(16)?, "claimed": r.get::<_, Option<f64>>(17)?,
                 "before_sha": r.get::<_, Option<String>>(18)?, "before_copy": r.get::<_, Option<String>>(19)?,
+                "next": r.get::<_, Option<String>>(20)?,
             }))
         },
     )?;
     let yours = v.as_ref().is_some_and(|u| p.user == Some(u.id));
     let organiser = role(&db, p.group, v.as_ref())?.as_deref() == Some("organiser");
-    let mates = team::list(&db, p.id, v.as_ref())?;
+    let mates = team::list(&db, p.id, v.as_ref(), organiser)?;
     let mate = mates.iter().any(|m| m["you"] == true);
-    if p.status == "approved" && !yours && !mate && !organiser {
-        // A corrected amount is between the member and the organisers.
+    if !yours && !mate && !organiser {
+        // A corrected amount is between the member and the organisers. Why an
+        // approval was withdrawn is for everyone.
         out["claimed"] = Value::Null;
-        out["review_note"] = json!("");
+        if p.status == "approved" {
+            out["review_note"] = json!("");
+        }
     }
     out["yours"] = json!(yours);
     out["organiser"] = json!(organiser);
@@ -305,7 +344,8 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
         .prepare(
             "SELECT p.code, p.status, p.amount, d.unit, p.done_on, d.title, g.name, p.review_note, p.has_photo, d.id,
                coalesce(t.name, p.person_name), p.claimed, t.id IS NULL, p.person_name,
-               1 + (SELECT count(*) FROM team WHERE proof_id = p.id)
+               1 + (SELECT count(*) FROM team WHERE proof_id = p.id),
+               (SELECT n.code FROM proofs n WHERE n.code = p.next_code)
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
              LEFT JOIN team t ON t.proof_id = p.id AND t.user_id = ?1
              WHERE p.user_id = ?1 OR t.id IS NOT NULL ORDER BY p.sent_at DESC, p.id DESC",
@@ -318,6 +358,7 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
                 "has_photo": r.get::<_, bool>(8)?, "drive_id": r.get::<_, i64>(9)?, "name": r.get::<_, Option<String>>(10)?,
                 "claimed": r.get::<_, Option<f64>>(11)?, "sender": r.get::<_, bool>(12)?,
                 "sent_by": r.get::<_, Option<String>>(13)?, "people": r.get::<_, i64>(14)?,
+                "next": r.get::<_, Option<String>>(15)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -329,6 +370,7 @@ struct Seen {
     code: String,
     name: Option<String>,
     sha: String,
+    before: Option<String>,
     look: Option<u64>,
     drive: String,
 }
@@ -362,9 +404,9 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
         if let Entry::Vacant(slot) = seen.entry(group) {
             let all = db
                 .prepare(
-                    "SELECT p.id, p.code, p.person_name, p.photo_sha, p.look, d.title
+                    "SELECT p.id, p.code, p.person_name, p.photo_sha, p.look, d.title, p.before_sha
                      FROM proofs p JOIN drives d ON d.id = p.drive_id
-                     WHERE d.group_id = ? AND p.has_photo = 1 AND p.status IN ('pending','approved')",
+                     WHERE d.group_id = ? AND p.status <> 'rejected'",
                 )?
                 .query_map([group], |x| {
                     Ok(Seen {
@@ -374,6 +416,7 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
                         sha: x.get(3)?,
                         look: u64::from_str_radix(&x.get::<_, String>(4)?, 16).ok(),
                         drive: x.get(5)?,
+                        before: x.get(6)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -388,17 +431,21 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
         {
             notes.push(json!({ "kind": "unchanged" }));
         }
+        let (mut twice, mut close) = (Vec::new(), Vec::new());
         for x in seen[&group].iter().filter(|x| x.id != id) {
-            let same = x.sha == sha;
+            // The fingerprint outlives a deleted photo, so the file can't be used twice.
+            let same = x.sha == sha || x.before.as_ref() == Some(&sha);
             let alike = look.zip(x.look).is_some_and(|(a, b)| photo::looks_alike(a, b));
-            if (same || alike) && notes.len() < 6 {
-                notes.push(json!({
+            if same || alike {
+                (if same { &mut twice } else { &mut close }).push(json!({
                     "kind": if same { "same" } else { "alike" },
                     "code": x.code, "name": x.name, "drive": x.drive,
                 }));
             }
         }
-        let mates = team::list(&db, id, Some(&u))?;
+        // The strongest signs come first and are never the ones left out.
+        notes.extend(twice.into_iter().chain(close).take(6));
+        let mates = team::list(&db, id, Some(&u), true)?;
         let yours = r.get::<_, Option<i64>>(14)? == Some(u.id) || mates.iter().any(|m| m["you"] == true);
         out.push(json!({
             "code": r.get::<_, String>(1)?, "name": r.get::<_, Option<String>>(2)?, "amount": r.get::<_, f64>(3)?,
@@ -406,7 +453,7 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
             "sent_at": r.get::<_, String>(8)?, "drive": r.get::<_, String>(9)?, "group": r.get::<_, String>(10)?,
             "drive_id": r.get::<_, i64>(15)?, "has_before": before.is_some(),
             "yours": yours, "look_at": notes,
-            "team": mates.iter().map(|m| &m["name"]).collect::<Vec<_>>(),
+            "team": mates.iter().map(|m| json!({ "id": m["id"], "name": m["name"], "email": m["email"] })).collect::<Vec<_>>(),
         }));
     }
     Ok(Json(out.into()))
@@ -417,12 +464,15 @@ pub struct Verdict {
     #[serde(default)]
     pub note: String,
     pub amount: Option<f64>,
+    /// The team as the organiser saw it. Approving covers nobody else.
+    #[serde(default)]
+    pub team: Vec<i64>,
 }
 
 /// Approves, rejects or revokes. Approving and revoking also write to the record,
 /// in the same transaction.
 pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res<()> {
-    let note = text(
+    let note = long_text(
         "The reason",
         &q.note,
         if verdict == "approve" { 0 } else { 3 },
@@ -444,6 +494,11 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
     };
     if p.status != from {
         return Err(conflict(format!("This proof is already {}.", p.status)));
+    }
+    if verdict == "approve" && team::ids(&tx, p.id)? != q.team {
+        return Err(conflict(
+            "The people on this proof changed while you were looking. Check the names and approve it again.",
+        ));
     }
     if let (Some(a), "approve") = (q.amount, verdict) {
         let a = amount(a)?;
@@ -603,19 +658,36 @@ pub async fn verdict(
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+pub struct Withdraw {
+    /// The status that was on the person's screen.
+    seen: Option<String>,
+}
+
 /// The owner takes a proof back. Before approval it simply goes; after, the
 /// photo and name go and the counted amount stays.
-pub async fn withdraw(State(app): State<Arc<App>>, u: User, Path(code): Path<String>) -> Res<Json<Value>> {
+pub async fn withdraw(
+    State(app): State<Arc<App>>,
+    u: User,
+    Path(code): Path<String>,
+    Query(q): Query<Withdraw>,
+) -> Res<Json<Value>> {
     let db = app.db();
     let p = find(&db, &code)?;
     if p.user != Some(u.id) {
         return Err(missing("Proof"));
+    }
+    if q.seen.is_some_and(|s| s != p.status) {
+        return Err(conflict(
+            "An organiser checked this proof while you had it open. Look at it again before you delete anything.",
+        ));
     }
     if matches!(p.status.as_str(), "pending" | "rejected") {
         db.execute("DELETE FROM proofs WHERE id = ?", [p.id])?;
     } else {
         forget(&db, "id = ?", p.id)?;
     }
+    crate::db::scrub(&db);
     remove_files(&app, &p.code);
     Ok(Json(json!({ "status": p.status })))
 }
@@ -661,10 +733,21 @@ pub async fn entries(
     ))
 }
 
-/// For whoever runs the site: takes down one photo, with the name on it.
+/// For whoever runs the site: takes down one proof's photos, with every name on it.
+/// If it wasn't approved, the whole proof goes.
 pub fn take_down(app: &App, code: &str) -> Res<()> {
-    let p = find(&app.db(), code)?;
-    forget(&app.db(), "id = ?", p.id)?;
+    let db = app.db();
+    let p = find(&db, code)?;
+    if matches!(p.status.as_str(), "pending" | "rejected") {
+        db.execute("DELETE FROM proofs WHERE id = ?", [p.id])?;
+    } else {
+        forget(&db, "id = ?", p.id)?;
+        db.execute(
+            "UPDATE team SET name = NULL, salt = NULL, user_id = NULL WHERE proof_id = ?",
+            [p.id],
+        )?;
+    }
+    crate::db::scrub(&db);
     remove_files(app, &p.code);
     Ok(())
 }

@@ -17,7 +17,10 @@ use axum::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{Ipv6Addr, SocketAddr},
+    sync::Arc,
+};
 
 const COOKIE: &str = "greenproof";
 const MONTH: i64 = 30 * 24 * 3600;
@@ -93,7 +96,20 @@ impl FromRequestParts<Arc<App>> for Caller {
             let v = p.headers.get_all("x-forwarded-for").iter().next_back()?;
             Some(v.to_str().ok()?.rsplit(',').next()?.trim().to_string())
         });
-        Ok(Caller(forwarded.flatten().or(direct).unwrap_or_default()))
+        Ok(Caller(network(
+            &forwarded.flatten().or(direct).unwrap_or_default(),
+        )))
+    }
+}
+
+/// One home or phone gets a whole block of IPv6 addresses, so the block is what counts.
+fn network(ip: &str) -> String {
+    match ip.parse::<Ipv6Addr>() {
+        Ok(v6) if v6.to_ipv4_mapped().is_none() => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        _ => ip.into(),
     }
 }
 
@@ -119,7 +135,10 @@ fn good_password(p: &str) -> Res<()> {
 fn good_email(e: &str) -> Res<String> {
     let e = e.trim().to_lowercase();
     let ok = e.len() <= 254
-        && !e.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !e
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>()[]\\,;:\"".contains(c))
+        && e.parse::<lettre::Address>().is_ok()
         && e.split_once('@').is_some_and(|(a, b)| {
             !a.is_empty() && b.contains('.') && !b.contains('@') && !b.starts_with('.') && !b.ends_with('.')
         });
@@ -179,6 +198,13 @@ pub async fn sign_up(
     let hash = off_thread(move || hash_password(&q.password)).await??;
     let id = {
         let db = app.db();
+        // Looked at again: someone else may have been first while the password was hashed.
+        if app.set.invite_only
+            && db.prepare("SELECT 1 FROM users")?.exists([])?
+            && crate::groups::invited(&db, &q.invite).is_err()
+        {
+            return Err(denied("You need an invite link from a group to sign up here."));
+        }
         let added = db.execute(
             "INSERT OR IGNORE INTO users (name, email, password, created_at) VALUES (?,?,?,?)",
             params![name, email, hash, now()],
@@ -209,8 +235,8 @@ pub async fn sign_in(
         format!("signin {ip} {}", sha256(email.as_bytes())),
         format!("signin {ip}"),
     );
+    app.limit(any.clone(), 300, 15)?;
     app.limit(this.clone(), 10, 15)?;
-    app.limit(any.clone(), 100, 15)?;
     let found: Option<(i64, String)> = app
         .db()
         .query_row("SELECT id, password FROM users WHERE email = ?", [&email], |r| {
@@ -309,6 +335,7 @@ pub async fn change_me(
             "DELETE FROM sessions WHERE user_id = ? AND token <> ?",
             params![u.id, sha256(cookie(&h).unwrap_or_default().as_bytes())],
         )?;
+        db.execute("DELETE FROM resets WHERE user_id = ?", [u.id])?;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -341,10 +368,27 @@ pub async fn delete_me(State(app): State<Arc<App>>, u: User, Json(q): Json<Leave
             )));
         }
         let tx = db.transaction()?;
+        // Groups with nobody else in them go too, unless they have certificates.
+        // Those stay readable, but the invite stops working because nobody would be in charge.
+        const ALONE: &str = "id IN (SELECT group_id FROM members WHERE user_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM members o WHERE o.group_id = groups.id AND o.user_id <> ?1)";
+        const KEPT: &str = "id IN (SELECT d.group_id FROM drives d JOIN proofs p ON p.drive_id = d.id
+            WHERE p.status IN ('approved','revoked'))";
         let codes = tx
-            .prepare("SELECT code FROM proofs WHERE user_id = ?")?
+            .prepare(&format!(
+                "SELECT code FROM proofs WHERE user_id = ?1 OR drive_id IN
+                   (SELECT id FROM drives WHERE group_id IN (SELECT id FROM groups WHERE {ALONE} AND NOT {KEPT}))"
+            ))?
             .query_map([u.id], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
+        tx.execute(
+            &format!("DELETE FROM groups WHERE {ALONE} AND NOT {KEPT}"),
+            [u.id],
+        )?;
+        tx.execute(
+            &format!("UPDATE groups SET join_code = ?2 WHERE {ALONE}"),
+            params![u.id, token()],
+        )?;
         tx.execute(
             "DELETE FROM proofs WHERE user_id = ? AND status IN ('pending','rejected')",
             [u.id],
@@ -353,6 +397,7 @@ pub async fn delete_me(State(app): State<Arc<App>>, u: User, Json(q): Json<Leave
         crate::team::forget(&tx, u.id)?;
         tx.execute("DELETE FROM users WHERE id = ?", [u.id])?;
         tx.commit()?;
+        crate::db::scrub(&db);
         codes
     };
     for c in codes {
@@ -409,8 +454,9 @@ pub struct Notify {
 /// sent to an address that isn't theirs.
 pub async fn notify(State(app): State<Arc<App>>, u: User, Json(q): Json<Notify>) -> Res<Json<Value>> {
     if !q.on {
-        app.db()
-            .execute("UPDATE users SET notify = 0 WHERE id = ?", [u.id])?;
+        let db = app.db();
+        db.execute("UPDATE users SET notify = 0 WHERE id = ?", [u.id])?;
+        db.execute("DELETE FROM confirms WHERE user_id = ?", [u.id])?;
         return Ok(Json(json!({ "ok": true })));
     }
     if app.set.mail.is_none() {

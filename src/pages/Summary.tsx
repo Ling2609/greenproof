@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { day, num, others, spaced, today, useLoad, type MyProof } from '../api'
+import { day, num, others, span, spaced, today, useLoad, type MyProof } from '../api'
 import { useMe } from '../me'
 import { Failed, Title, Wait } from '../ui'
 
@@ -13,7 +13,7 @@ export default function Summary() {
   if (error) return <Failed error={error} again={again} />
   if (!data || !me) return <Wait />
   const list = data
-    .filter((p) => p.status === 'approved' && p.has_photo && (!from || p.done_on >= from) && (!to || p.done_on <= to))
+    .filter((p) => p.status === 'approved' && p.name !== null && (!from || p.done_on >= from) && (!to || p.done_on <= to))
     .sort((a, b) => a.done_on.localeCompare(b.done_on))
   const totals = new Map<string, number>()
   for (const p of list) totals.set(p.unit, (totals.get(p.unit) ?? 0) + p.amount / p.people)
@@ -27,7 +27,7 @@ export default function Summary() {
       </div>
       <header>
         <h1>{me.name}</h1>
-        <p className="mt-2 text-lg">{list.length === 0 ? 'No approved proof between these dates.' : `${list.length} approved ${list.length === 1 ? 'proof' : 'proofs'}, ${day(list[0].done_on)}${list.length > 1 ? ` to ${day(list.at(-1)!.done_on)}` : ''}`}</p>
+        <p className="mt-2 text-lg">{list.length === 0 ? 'No approved proof between these dates.' : `${list.length} approved ${list.length === 1 ? 'proof' : 'proofs'}, ${span(list[0].done_on, list.at(-1)!.done_on)}`}</p>
       </header>
       {list.length > 0 && (
         <>

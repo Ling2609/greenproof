@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, day, list, message, num, others, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
+import { ApiError, api, day, list, message, num, others, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
 import { canCheck, checkProof, sha256, type Facts, type Line } from '../check'
 import { Area, Changed, Confirm, CopyLink, Failed, Flag, Form, Qr, Tag, Title, Wait } from '../ui'
 
@@ -47,7 +47,7 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
         <div className="rounded-lg bg-stop-bg px-5 pt-4 pb-3 text-stop">
           <h2>Not approved</h2>
           <p>“{p.review_note}”</p>
-          {p.yours && <Link className="link" to={`/d/${p.drive.id}/send?again=${p.code}`}>Send it again</Link>}
+          {p.yours && <Link className="link inline-flex min-h-11 items-center" to={p.next ? `/p/${p.next}` : `/d/${p.drive.id}/send?again=${p.code}`}>{p.next ? 'Sent again. See the new one' : 'Send it again'}</Link>}
         </div>
       )}
       {p.status === 'revoked' && (
@@ -92,7 +92,7 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
                 <Qr text={`${location.origin}/p/${p.code}`} />
                 <div>
                   <p className="text-lg font-extrabold">{spaced(p.code)}</p>
-                  {p.status === 'approved' && <p className="text-sm">Checked and approved by an organiser on {day(p.reviewed_at!)}. Scan to verify.</p>}
+                  {p.status === 'approved' && <p className="text-sm">Checked and approved by an organiser on {day(result?.entry?.at ?? p.reviewed_at!)}. Scan to verify.</p>}
                 </div>
               </div>
             )}
@@ -115,7 +115,7 @@ function Team({ p, again }: { p: Proof; again: () => Promise<void> }) {
       <h2>{p.yours ? 'Did you do this together?' : 'Who was there'}</h2>
       {p.yours && (
         <>
-          <p className="max-w-2xl">Send this link to the others, or let them scan the code. Each of them adds their own name, and the proof goes on their page too. The amount still counts once. Do this before an organiser checks it.</p>
+          <p className="max-w-2xl">Send this link to the others, or let them scan the code. Each of them adds their own name, and the proof goes on their page too. The amount still counts once. They need to be in {p.group.name} first, and to do this before an organiser checks it.</p>
           <div className="flex flex-wrap items-center gap-5">
             <Qr label="QR code for your team" text={`${location.origin}/p/${p.code}/team`} />
             <div className="min-w-0 grow"><CopyLink label="Link for your team" url={`${location.origin}/p/${p.code}/team`} /></div>
@@ -165,32 +165,35 @@ const Mark = ({ ok }: { ok: boolean }) => (
 
 function Checks({ p, result, problem }: { p: Proof; result?: Result; problem: string }) {
   const [own, setOwn] = useState<Line>()
+  const entry = result?.entry
   async function compare(f?: File) {
-    if (!f) return
+    if (!f || !entry) return
+    // Compared with the record, not with what this page says.
     const h = await sha256(await f.arrayBuffer())
-    if (h === p.photo_sha) setOwn({ ok: true, text: 'This is the original photo that was sent.' })
-    else if (h === p.before_sha) setOwn({ ok: true, text: 'This is the original before photo that was sent.' })
-    else if (h === p.copy_sha || h === p.before_copy) setOwn({ ok: true, text: 'This is the copy of the photo shown on this page.' })
+    if (h === entry.photo) setOwn({ ok: true, text: 'This is the original photo that was sent.' })
+    else if (h === entry.before) setOwn({ ok: true, text: 'This is the original before photo that was sent.' })
+    else if (h === entry.copy || h === entry.before_copy) setOwn({ ok: true, text: 'This is the copy of the photo shown on this page.' })
     else setOwn({ ok: false, text: 'This file is not the one that was sent. Editing, screenshots, chat apps and iPhone format conversion all change a file, so try the untouched original.' })
   }
   if (!canCheck()) return <p className="no-print">To check this proof against the public record, open this page over https.</p>
-  const good = result?.lines.every((l) => l.ok)
+  const wrong = result?.lines.filter((l) => !l.ok) ?? []
+  const withdrawn = p.status === 'revoked' && wrong.length === 1 && wrong[0].withdrawn
   return (
-    <section className="grid gap-8 md:grid-cols-2">
+    <section className="grid break-inside-avoid gap-8 md:grid-cols-2">
       <div aria-live="polite">
-        <h2>{problem ? "The check didn't finish" : !result ? 'Checking…' : good ? 'This proof checks out' : 'This proof does not check out'}</h2>
+        <h2>{problem ? "The check didn't finish" : !result ? 'Checking…' : !wrong.length ? 'This proof checks out' : withdrawn ? 'The record shows the withdrawal' : 'This proof does not check out'}</h2>
         {problem && <p className="mt-2">{problem}</p>}
         <ul className="mt-3 space-y-2">
           {result?.lines.map((l) => <li key={l.text} className="flex gap-3"><Mark ok={l.ok} />{l.text}</li>)}
         </ul>
         <p className="no-print mt-3 text-sm text-soft">Your browser just worked this out for itself. <Link className="link" to="/record">Check the whole record</Link></p>
       </div>
-      <div className="no-print">
+      {entry && <div className="no-print">
         <h2>Have the original photo?</h2>
         <p className="mt-2">Choose it to see if it's the exact file that was sent. It stays on your device.</p>
         <input type="file" accept="image/*" aria-label="Original photo" className="mt-3 block w-full file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-md file:border-0 file:bg-leaf file:px-4 file:pt-0.5 file:font-bold file:text-white" onChange={(e) => compare(e.target.files?.[0])} />
         <div role="status">{own && <p className="mt-3 flex gap-3"><Mark ok={own.ok} />{own.text}</p>}</div>
-      </div>
+      </div>}
     </section>
   )
 }
@@ -237,10 +240,20 @@ function Actions({ p, again, listed }: { p: Proof; again: () => Promise<void>; l
           <Confirm
             look="btn-stop"
             label={listed ? 'Delete my photo and name' : 'Delete this proof'}
-            question={listed ? "The amount keeps counting for the group, but this page will no longer show that it was you. This can't be undone." : "The photo and everything you wrote will be deleted. This can't be undone."}
+            question={
+              listed
+                ? `The amount keeps counting for the group, but this page will no longer show that it was you. ${p.team.length ? 'The photo also disappears for the others on it. ' : ''}This can't be undone.`
+                : `The photo and everything you wrote will be deleted. ${p.team.length ? 'The others on it lose it too. ' : ''}This can't be undone.`
+            }
             yes="Delete"
             run={async () => {
-              await api(`/proofs/${p.code}`, 'DELETE')
+              try {
+                await api(`/proofs/${p.code}?seen=${p.status}`, 'DELETE')
+              } catch (e) {
+                // It was checked in the meantime, which changes what deleting means.
+                if (e instanceof ApiError && e.status === 409) await again()
+                throw e
+              }
               if (listed) await again()
               else go('/')
             }}

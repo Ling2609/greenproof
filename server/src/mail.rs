@@ -23,7 +23,10 @@ impl Mail {
     pub async fn send(&self, to: &str, subject: &str, text: String) -> Result<(), String> {
         let m = Message::builder()
             .from(self.from.clone())
-            .to(to.parse().map_err(|_| "that is not an email address")?)
+            .to(Mailbox::new(
+                None,
+                to.parse().map_err(|_| "that is not an email address")?,
+            ))
             .subject(subject)
             .body(text)
             .map_err(|e| e.to_string())?;

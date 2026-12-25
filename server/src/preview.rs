@@ -1,7 +1,7 @@
 //! What chat apps show under a shared link. They read the page without running
 //! it, so the title and photo have to be in the HTML itself.
 
-use crate::{App, util::tidy_code};
+use crate::{App, record::reference, util::tidy_code};
 use rusqlite::OptionalExtension;
 
 fn escape(s: &str) -> String {
@@ -34,27 +34,31 @@ pub fn tags(app: &App, path: &str) -> Option<String> {
 type Found = rusqlite::Result<Option<(String, String, Option<String>)>>;
 
 fn proof(app: &App, code: &str) -> Found {
+    let code = tidy_code(code);
     app.db()
         .query_row(
             "SELECT p.amount, d.unit, p.person_name, d.title, g.name, p.has_photo, p.code,
-               (SELECT count(*) FROM team WHERE proof_id = p.id)
+               (SELECT count(*) FROM team WHERE proof_id = p.id),
+               coalesce((SELECT body FROM record WHERE ref = ?2 ORDER BY seq LIMIT 1), '')
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
-             WHERE p.code = ? AND p.status = 'approved'",
-            [tidy_code(code)],
+             WHERE p.code = ?1 AND p.status = 'approved'",
+            [&code, &reference(&code)],
             |r| {
                 let mut title = format!("{} {}", r.get::<_, f64>(0)?, r.get::<_, String>(1)?);
-                if let Some(name) = r.get::<_, Option<String>>(2)? {
-                    title += &format!(" by {name}");
-                    match r.get::<_, i64>(7)? {
-                        0 => {}
-                        1 => title += " and 1 other",
-                        n => title += &format!(" and {n} others"),
-                    }
+                match (r.get::<_, Option<String>>(2)?, r.get::<_, i64>(7)?) {
+                    (Some(name), 0) => title += &format!(" by {name}"),
+                    (Some(name), 1) => title += &format!(" by {name} and 1 other"),
+                    (Some(name), n) => title += &format!(" by {name} and {n} others"),
+                    (None, _) => {}
                 }
+                // As it was when it was approved, like on the page itself.
+                let was: serde_json::Value =
+                    serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default();
+                let now = |i| r.get::<_, String>(i);
                 let about = format!(
                     "Checked and approved by {}, for {}. Open it to verify.",
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(3)?
+                    was["group"].as_str().map_or_else(|| now(4), |s| Ok(s.into()))?,
+                    was["drive"].as_str().map_or_else(|| now(3), |s| Ok(s.into()))?
                 );
                 let photo = r.get::<_, bool>(5)?.then(|| r.get(6)).transpose()?;
                 Ok((title, about, photo))
@@ -72,6 +76,7 @@ fn drive(app: &App, id: &str) -> Found {
             [id],
             |r| {
                 let (unit, group, total): (String, String, f64) = (r.get(1)?, r.get(2)?, r.get(3)?);
+                let total = (total * 100.0).round() / 100.0;
                 let about = if total > 0.0 {
                     format!("{total} {unit} so far, with {group}. Every photo was checked by an organiser.")
                 } else {

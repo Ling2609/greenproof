@@ -1,9 +1,10 @@
+import { useEffect } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
-import { api, day, num, useLoad } from '../api'
-import { useMe } from '../me'
+import { api, day, num, useLoad, type Status } from '../api'
+import { rememberTeam, useMe } from '../me'
 import { Failed, Form, Problem, Title, Wait } from '../ui'
 
-type Team = { name: string | null; amount: number; unit: string; done_on: string; drive: string; open: boolean; on_it: boolean }
+type Team = { name: string | null; amount: number; unit: string; done_on: string; drive: string; status: Status; on_it: boolean }
 
 /** Where the link from a teammate leads. People add only themselves. */
 export default function JoinTeam() {
@@ -11,19 +12,34 @@ export default function JoinTeam() {
   const { me } = useMe()
   const go = useNavigate()
   const { data: t, error, again } = useLoad<Team>(`/proofs/${encodeURIComponent(code)}/team`)
-  if (error?.status === 403)
+  const outside = error?.status === 403
+  useEffect(() => {
+    // Joining the group brings them back here.
+    if (outside) rememberTeam(`/p/${code}/team`)
+  }, [outside, code])
+  if (outside)
     return (
       <div className="page-narrow space-y-5">
         <Title>Add your name</Title>
         <h1>You're not in this group yet</h1>
         <Problem>{error.message}</Problem>
+        <p>Once you've joined on this device, you come straight back here to add your name.</p>
       </div>
     )
   if (error) return <Failed error={error} again={again} />
   if (!t) return <Wait />
   if (t.on_it) return <Navigate to={`/p/${code}`} replace />
   const what = `${num(t.amount)} ${t.unit}`
-  if (!t.open)
+  if (t.status === 'rejected')
+    return (
+      <div className="page-narrow space-y-5">
+        <Title>Add your name</Title>
+        <h1>This proof wasn't approved</h1>
+        <p>Ask {t.name ?? 'whoever sent it'} to send it again and give you the new link.</p>
+        <Link className="btn" to="/">My proof</Link>
+      </div>
+    )
+  if (t.status !== 'pending')
     return (
       <div className="page-narrow space-y-5">
         <Title>Add your name</Title>

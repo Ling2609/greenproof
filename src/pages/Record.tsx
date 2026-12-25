@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { day, num, useLoad, type Anchor, type RecordCopy } from '../api'
 import { canCheck, checkRecord, facts } from '../check'
-import { Failed, Title, Wait } from '../ui'
+import { CodeBox, Failed, Title, Wait } from '../ui'
 
 const PAGE = 50
 const explorer = (a: Anchor) =>
@@ -33,6 +33,12 @@ export default function RecordPage() {
           {!canCheck() ? `${n} entries` : wrong === undefined ? 'Checking…' : wrong ? 'The record has been tampered with' : n === 0 ? 'No entries yet' : `${n === 1 ? 'The only entry is' : `All ${n} entries are`} intact`}
         </h2>
         <p className="mt-1">{!canCheck() ? 'Open this page over https to check them in your browser.' : (wrong ?? 'Your browser recalculated every seal just now.')}</p>
+      </section>
+
+      <section className="max-w-md">
+        <h2>Check one proof</h2>
+        <p className="mt-2">Type the code from a certificate or a summary.</p>
+        <CodeBox />
       </section>
 
       <section className="max-w-2xl space-y-3">

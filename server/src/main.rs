@@ -9,7 +9,7 @@ greenproof check [FILE]        check that the record, or a downloaded copy of it
 greenproof anchor              write the record's newest hash to Sui
 greenproof backup FOLDER       copy the database and photos while the site is running
 greenproof remove-group SLUG   delete a group and everything in it (SLUG is the end of its address)
-greenproof remove-photo CODE   take down one proof's photo and name
+greenproof remove-photo CODE   take down one proof's photos and names
 greenproof test-mail EMAIL     send a test email, to check the mail settings
 
 Settings (environment variables)
@@ -106,7 +106,7 @@ fn run(args: &[&str]) -> Result<String, String> {
         }
         ["remove-photo", code] => {
             proofs::take_down(&*open()?, code).map_err(|e| e.1)?;
-            Ok("The photo and name are gone. The amount still counts; an organiser can withdraw the approval.".into())
+            Ok("The photos and names are gone. If it was approved, the amount still counts; an organiser can withdraw the approval.".into())
         }
         ["test-mail", to] => {
             let app = open()?;

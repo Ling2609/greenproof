@@ -44,7 +44,9 @@ function run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T
   })
 }
 
-export async function keep(email: string, d: { id: number; title: string; unit: string }, body: FormData, photo: File, before: File | null) {
+type Drive = { id: number; title: string; unit: string }
+
+async function keep(email: string, d: Drive, body: FormData, photo: File, before: File | null): Promise<number> {
   const fields = [...body.entries()].filter((e): e is [string, string] => typeof e[1] === 'string')
   const item: Omit<Kept, 'id'> = {
     email,
@@ -57,17 +59,42 @@ export async function keep(email: string, d: { id: number; title: string; unit: 
     photoType: photo.type,
     ...(before && { before: { data: await before.arrayBuffer(), name: before.name, type: before.type } }),
   }
-  try {
-    await run('readwrite', (s) => s.add(item))
-  } catch {
-    throw new Error("There's no connection, and this browser couldn't save your proof either. Keep the photo and try again later.")
-  }
+  const id = await run('readwrite', (s) => s.add(item))
   navigator.storage?.persist?.()
-  tell()
+  return Number(id)
 }
 
-export const kept = async (email: string): Promise<Kept[]> =>
-  (await run<Kept[]>('readonly', (s) => s.getAll()).catch(() => [])).filter((k) => k.email === email)
+/** A weak signal can hold a request open forever. Two photos on a slow line can take a few minutes. */
+const LONGEST = 240
+
+/**
+ * Sends a proof, keeping a copy on this device until the server has it, so that
+ * closing the page or losing the signal halfway loses nothing. Returns its code,
+ * or null if it's still waiting here.
+ */
+export async function send(email: string, d: Drive, body: FormData, photo: File, before: File | null): Promise<string | null> {
+  // The server saves one key once, however often it is sent.
+  body.set('key', [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''))
+  const id = await keep(email, d, body, photo, before).catch(() => null)
+  try {
+    const { code } = await api<{ code: string }>(`/drives/${d.id}/proofs`, 'POST', body, LONGEST)
+    if (id !== null) await drop(id)
+    return code
+  } catch (e) {
+    const signedOut = (e as { status?: number }).status === 401
+    if (id !== null && (unreachable(e) || signedOut)) {
+      tell()
+      return null
+    }
+    if (id !== null) await drop(id)
+    if (unreachable(e)) throw new Error("There's no connection, and this browser couldn't save your proof either. Keep the photo and try again later.")
+    throw e
+  }
+}
+
+/** Without an email, everyone's on this device. */
+export const kept = async (email?: string): Promise<Kept[]> =>
+  (await run<Kept[]>('readonly', (s) => s.getAll()).catch(() => [])).filter((k) => !email || k.email === email)
 
 export async function drop(id: number) {
   await run('readwrite', (s) => s.delete(id))
@@ -85,18 +112,15 @@ export async function sendKept(email: string, again?: number): Promise<number> {
       body.set('photo', new File([k.photo], k.photoName, { type: k.photoType }))
       if (k.before) body.set('before', new File([k.before.data], k.before.name, { type: k.before.type }))
       try {
-        await api(`/drives/${k.drive}/proofs`, 'POST', body)
+        await api(`/drives/${k.drive}/proofs`, 'POST', body, LONGEST)
       } catch (e) {
         if (unreachable(e)) break
         const status = (e as { status?: number }).status
         // Signed out, or too many at once: leave the rest for later.
         if (status === 401 || status === 429) break
-        // Already there: an earlier try got through but its answer got lost.
-        if (status !== 409) {
-          await run('readwrite', (s) => s.put({ ...k, error: message(e) }))
-          tell()
-          continue
-        }
+        await run('readwrite', (s) => s.put({ ...k, error: message(e) }))
+        tell()
+        continue
       }
       await drop(k.id)
       sent++
@@ -110,4 +134,9 @@ export async function sendKept(email: string, again?: number): Promise<number> {
 /** Forgets the pages saved for offline use. Waiting proof stays until its owner signs in again. */
 export async function clearSaved() {
   await globalThis.caches?.delete('data')
+}
+
+/** For when an account is deleted: nobody could ever send these. */
+export async function dropAll(email: string) {
+  for (const k of await kept(email)) await drop(k.id)
 }

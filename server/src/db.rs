@@ -114,7 +114,8 @@ ALTER TABLE proofs ADD COLUMN before_look TEXT;
     "
 -- People who did the work together with whoever sent the proof. Each added themselves.
 CREATE TABLE team (
-  id INTEGER PRIMARY KEY,
+  -- Never used twice, so a list of ids always means the same people.
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   proof_id INTEGER NOT NULL REFERENCES proofs(id) ON DELETE CASCADE,
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   name TEXT,
@@ -123,11 +124,20 @@ CREATE TABLE team (
 );
 CREATE INDEX team_by_user ON team(user_id);
 ",
+    "
+-- Made up by the sender's phone, so sending the same proof twice saves it once.
+ALTER TABLE proofs ADD COLUMN send_key TEXT;
+CREATE UNIQUE INDEX proofs_by_key ON proofs(user_id, send_key);
+-- The proof that was sent in place of this rejected one.
+ALTER TABLE proofs ADD COLUMN next_code TEXT;
+",
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;",
+    )?;
     let have: usize = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(have) {
         let tx = conn.transaction()?;
@@ -136,4 +146,11 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         tx.commit()?;
     }
     Ok(conn)
+}
+
+/// Deleted names and photos' details also leave the file the database writes ahead to.
+pub fn scrub(c: &Connection) {
+    if let Err(e) = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
+        eprintln!("error: could not clear the write-ahead file: {e}");
+    }
 }
