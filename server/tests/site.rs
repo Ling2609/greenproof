@@ -130,9 +130,19 @@ impl Site {
         for (k, v) in kept.chain(fields) {
             b.extend(format!("--X\r\ncontent-disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").bytes());
         }
-        b.extend(b"--X\r\ncontent-disposition: form-data; name=\"photo\"; filename=\"a.jpg\"\r\n\r\n");
-        b.extend(photo);
-        b.extend(b"\r\n--X--\r\n");
+        self.upload(who, drive, b, &[("photo", photo)]).await
+    }
+
+    async fn upload(&self, who: &str, drive: i64, mut b: Vec<u8>, photos: &[(&str, &[u8])]) -> Reply {
+        for (name, photo) in photos {
+            b.extend(
+                format!("--X\r\ncontent-disposition: form-data; name=\"{name}\"; filename=\"a.jpg\"\r\n\r\n")
+                    .bytes(),
+            );
+            b.extend(*photo);
+            b.extend(b"\r\n");
+        }
+        b.extend(b"--X--\r\n");
         self.raw(
             Request::post(format!("/api/drives/{drive}/proofs"))
                 .header("cookie", who)
@@ -608,7 +618,11 @@ async fn signing_in_and_passwords() {
     s.post(&third, "/signout", json!({})).await.ok();
     assert!(s.get(&third, "/me").await.ok().is_null());
 
-    for _ in 0..9 {
+    // Signing in properly never uses up the tries, only wrong passwords do.
+    for _ in 0..12 {
+        assert_eq!(try_in(PW).await.status, 200);
+    }
+    for _ in 0..10 {
         try_in("wrong password").await.fails(401, "do not match");
     }
     try_in(PW).await.fails(429, "Too many");
@@ -1000,7 +1014,7 @@ async fn old_databases_are_upgraded() {
     let c = greenproof::db::open(&path).unwrap();
     c.execute_batch(
         "INSERT INTO users (name, email, password, created_at) VALUES ('Wei', 'w@example.com', 'x', 'y');
-         ALTER TABLE proofs DROP COLUMN claimed; DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
+         ALTER TABLE proofs DROP COLUMN claimed; ALTER TABLE proofs DROP COLUMN before_sha; ALTER TABLE proofs DROP COLUMN before_copy; ALTER TABLE proofs DROP COLUMN before_look; DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(c);
@@ -1011,4 +1025,121 @@ async fn old_databases_are_upgraded() {
         })
         .unwrap();
     assert_eq!(kept, ("Wei".into(), false));
+}
+
+#[tokio::test]
+async fn a_photo_from_before_the_work() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let fields = || {
+        b"--X\r\ncontent-disposition: form-data; name=\"amount\"\r\n\r\n5\r\n\
+          --X\r\ncontent-disposition: form-data; name=\"done_on\"\r\n\r\n2025-06-01\r\n"
+            .to_vec()
+    };
+    let (after, before) = (jpg(1), phone_jpg(2, "2025:06:01"));
+    s.upload(&mem, d, fields(), &[("photo", &after), ("before", &after)])
+        .await
+        .fails(400, "same file");
+    s.upload(
+        &mem,
+        d,
+        fields(),
+        &[("photo", &after), ("before", b"not a photo")],
+    )
+    .await
+    .fails(400, "could not be read");
+    s.upload(&mem, d, fields(), &[("before", &before)])
+        .await
+        .fails(400, "Add a photo");
+    let big = vec![0; (20 << 20) + 1];
+    s.upload(&mem, d, fields(), &[("photo", &after), ("before", &big)])
+        .await
+        .fails(413, "over 20 MB");
+
+    let sent = s
+        .upload(&mem, d, fields(), &[("photo", &after), ("before", &before)])
+        .await
+        .ok();
+    let code = sent["code"].as_str().unwrap().to_string();
+    let pic = format!("/proofs/{code}/photo/before");
+    s.get("", &pic).await.fails(404, "not found");
+    let q = s.get(&org, "/review").await.ok();
+    assert_eq!(
+        (&q[0]["has_before"], &q[0]["look_at"]),
+        (&json!(true), &json!([]))
+    );
+    s.post(&org, &format!("/proofs/{code}/approve"), json!({}))
+        .await
+        .ok();
+
+    // Everyone gets the cleaned copy, and the record holds the hashes of both files.
+    let shown = s.get("", &pic).await;
+    assert_eq!(shown.status, 200);
+    assert!(!shown.bytes.windows(15).any(|w| w == b"SECRET-LOCATION"));
+    let p = s.get("", &format!("/proofs/{code}")).await.ok();
+    let r = s.get("", &format!("/proofs/{code}/record")).await.ok();
+    let facts: Value = serde_json::from_str(r["about"][0]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(facts["before"], json!(greenproof::util::sha256(&before)));
+    assert_eq!(
+        facts["before_copy"],
+        json!(greenproof::util::sha256(&shown.bytes))
+    );
+    assert_eq!(
+        (&p["before_sha"], &p["before_copy"]),
+        (&facts["before"], &facts["before_copy"])
+    );
+
+    // Deleting the proof's photo deletes both.
+    s.call(&mem, "DELETE", &format!("/proofs/{code}"), Value::Null)
+        .await
+        .ok();
+    s.get("", &pic).await.fails(404, "not found");
+    assert_eq!(std::fs::read_dir(&s.app.photos).unwrap().count(), 0);
+
+    // Nearly the same picture twice doesn't show that anything changed.
+    let again = encode(&picture(3), ImageFormat::Png);
+    s.upload(&mem, d, fields(), &[("photo", &jpg(3)), ("before", &again)])
+        .await
+        .ok();
+    let q = s.get(&org, "/review").await.ok();
+    assert_eq!(q[0]["look_at"], json!([{ "kind": "unchanged" }]));
+}
+
+#[tokio::test]
+async fn organisers_see_who_did_how_much() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let mut codes = Vec::new();
+    for n in 1..=3 {
+        let c = s.sent(&mem, d, &jpg(n)).await;
+        s.post(&org, &format!("/proofs/{c}/approve"), json!({}))
+            .await
+            .ok();
+        codes.push(c);
+    }
+    s.sent(&mem, d, &jpg(4)).await;
+    let path = format!("/drives/{d}");
+    assert_eq!(
+        s.get(&org, &path).await.ok()["by_person"],
+        json!([{ "name": "Wei", "amount": 15.0, "proofs": 3 }])
+    );
+    for who in [mem.as_str(), ""] {
+        assert_eq!(s.get(who, &path).await.ok()["by_person"], Value::Null);
+    }
+    // Taking a name off one proof takes that proof out of the person's line.
+    s.call(&mem, "DELETE", &format!("/proofs/{}", codes[0]), Value::Null)
+        .await
+        .ok();
+    assert_eq!(
+        s.get(&org, &path).await.ok()["by_person"],
+        json!([{ "name": "Wei", "amount": 10.0, "proofs": 2 }, { "name": null, "amount": 5.0, "proofs": 1 }])
+    );
+}
+
+#[tokio::test]
+async fn a_whole_club_can_sign_up_from_one_network() {
+    let s = Site::new();
+    for n in 0..60 {
+        s.account(&format!("person{n}")).await;
+    }
 }

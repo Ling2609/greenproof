@@ -11,6 +11,7 @@ export type Kept = {
   photo: ArrayBuffer
   photoName: string
   photoType: string
+  before?: { data: ArrayBuffer; name: string; type: string }
   /** Set when the server refused it, so trying again by itself won't help. */
   error?: string
 }
@@ -43,7 +44,7 @@ function run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T
   })
 }
 
-export async function keep(email: string, d: { id: number; title: string; unit: string }, body: FormData, photo: File) {
+export async function keep(email: string, d: { id: number; title: string; unit: string }, body: FormData, photo: File, before: File | null) {
   const fields = [...body.entries()].filter((e): e is [string, string] => typeof e[1] === 'string')
   const item: Omit<Kept, 'id'> = {
     email,
@@ -54,6 +55,7 @@ export async function keep(email: string, d: { id: number; title: string; unit: 
     photo: await photo.arrayBuffer(),
     photoName: photo.name,
     photoType: photo.type,
+    ...(before && { before: { data: await before.arrayBuffer(), name: before.name, type: before.type } }),
   }
   try {
     await run('readwrite', (s) => s.add(item))
@@ -81,6 +83,7 @@ export async function sendKept(email: string, again?: number): Promise<number> {
       const body = new FormData()
       for (const [n, v] of k.fields) body.set(n, v)
       body.set('photo', new File([k.photo], k.photoName, { type: k.photoType }))
+      if (k.before) body.set('before', new File([k.before.data], k.before.name, { type: k.before.type }))
       try {
         await api(`/drives/${k.drive}/proofs`, 'POST', body)
       } catch (e) {

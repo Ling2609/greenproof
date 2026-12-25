@@ -16,6 +16,7 @@ const PASSWORD: &str = "greenproof-demo";
 const MANGROVE: &[u8] = include_bytes!("../demo/mangrove.jpg");
 const SEEDLINGS: &[u8] = include_bytes!("../demo/seedlings.jpg");
 const RIVER: &[u8] = include_bytes!("../demo/river.jpg");
+const RIVER_BEFORE: &[u8] = include_bytes!("../demo/river-before.jpg");
 const BAGS: &[u8] = include_bytes!("../demo/bags.jpg");
 const OIL: &[u8] = include_bytes!("../demo/oil.jpg");
 const JARS: &[u8] = include_bytes!("../demo/jars.jpg");
@@ -120,7 +121,8 @@ fn build(app: &App) -> Result<(), crate::error::Fail> {
             done_on: day(ago),
             is_public: public,
         };
-        save(app, u, d, claim, photo::read(img)?)
+        let before = (img == RIVER).then(|| photo::read(RIVER_BEFORE)).transpose()?;
+        save(app, u, d, claim, photo::read(img)?, before)
     };
     let yes = || Verdict {
         note: String::new(),

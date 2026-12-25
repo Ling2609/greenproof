@@ -21,6 +21,7 @@ use std::{
     sync::Arc,
 };
 
+/// For each photo.
 pub const MAX_UPLOAD: usize = 20 << 20;
 
 fn file(app: &App, code: &str, size: &str) -> PathBuf {
@@ -28,7 +29,7 @@ fn file(app: &App, code: &str, size: &str) -> PathBuf {
 }
 
 pub fn remove_files(app: &App, code: &str) {
-    for size in ["full", "thumb"] {
+    for size in ["full", "thumb", "before"] {
         let f = file(app, code, size);
         if let Err(e) = std::fs::remove_file(&f)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -47,7 +48,14 @@ pub struct Claim {
 }
 
 /// Saves a proof that is waiting to be checked.
-pub fn save(app: &App, u: &User, drive: i64, claim: Claim, p: photo::Photo) -> Res<String> {
+pub fn save(
+    app: &App,
+    u: &User,
+    drive: i64,
+    claim: Claim,
+    p: photo::Photo,
+    before: Option<photo::Photo>,
+) -> Res<String> {
     let amount = amount(claim.amount)?;
     let note = text("The note", &claim.note, 0, 500)?;
     let done = parse_date(&claim.done_on).ok_or_else(|| bad("Pick the day you did it."))?;
@@ -79,19 +87,28 @@ pub fn save(app: &App, u: &User, drive: i64, claim: Claim, p: photo::Photo) -> R
     if again {
         return Err(conflict("You already sent this photo to this drive."));
     }
+    if before.as_ref().is_some_and(|b| b.photo_sha == p.photo_sha) {
+        return Err(bad(
+            "The before photo and the after photo are the same file. Choose a different one.",
+        ));
+    }
     let code = code(12);
     let put = |size, data: &[u8]| std::fs::write(file(app, &code, size), data);
     let saved = put("full", &p.full)
         .and_then(|_| put("thumb", &p.thumb))
+        .and_then(|_| before.as_ref().map_or(Ok(()), |b| put("before", &b.full)))
         .map_err(broken)
         .and_then(|_| {
             Ok(db.execute(
                 "INSERT INTO proofs (code, drive_id, user_id, person_name, person_salt, amount, note, done_on,
-                   is_public, photo_sha, copy_sha, look, taken_on, sent_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   is_public, photo_sha, copy_sha, look, taken_on, sent_at,
+                   before_sha, before_copy, before_look)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![
                     code, drive, u.id, u.name, crate::util::token(), amount, note, claim.done_on,
-                    claim.is_public, p.photo_sha, p.copy_sha, format!("{:016x}", p.look), p.taken_on, now()
+                    claim.is_public, p.photo_sha, p.copy_sha, format!("{:016x}", p.look), p.taken_on, now(),
+                    before.as_ref().map(|b| &b.photo_sha), before.as_ref().map(|b| &b.copy_sha),
+                    before.as_ref().map(|b| format!("{:016x}", b.look))
                 ],
             )?)
         });
@@ -115,21 +132,28 @@ pub async fn send(
         done_on: String::new(),
         is_public: false,
     };
-    let mut data = None;
+    let (mut data, mut before) = (None, None);
+    let too_big = || {
+        Fail(
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "That photo is over 20 MB. Choose a smaller one.".into(),
+        )
+    };
     let lost = |e: axum::extract::multipart::MultipartError| {
         if e.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
-            Fail(
-                e.status(),
-                "That photo is over 20 MB. Choose a smaller one.".into(),
-            )
+            too_big()
         } else {
             bad("The upload was cut off. Try again.")
         }
     };
     while let Some(f) = form.next_field().await.map_err(lost)? {
         let name = f.name().unwrap_or_default().to_string();
-        if name == "photo" {
-            data = Some(f.bytes().await.map_err(lost)?);
+        if name == "photo" || name == "before" {
+            let got = f.bytes().await.map_err(lost)?;
+            if got.len() > MAX_UPLOAD {
+                return Err(too_big());
+            }
+            *(if name == "photo" { &mut data } else { &mut before }) = Some(got).filter(|b| !b.is_empty());
             continue;
         }
         let v = f.text().await.map_err(lost)?;
@@ -141,13 +165,15 @@ pub async fn send(
             _ => {}
         }
     }
-    let data = data
-        .filter(|d| !d.is_empty())
-        .ok_or_else(|| bad("Add a photo."))?;
+    let data = data.ok_or_else(|| bad("Add a photo."))?;
     let _turn = app.decoding.acquire().await.map_err(broken)?;
     let app2 = app.clone();
-    let code =
-        off_thread(move || photo::read(&data).and_then(|p| save(&app2, &u, drive, claim, p))).await??;
+    let code = off_thread(move || {
+        let p = photo::read(&data)?;
+        let before = before.map(|b| photo::read(&b)).transpose()?;
+        save(&app2, &u, drive, claim, p, before)
+    })
+    .await??;
     tell_organisers(&app, &code)?;
     Ok(Json(json!({ "code": code })))
 }
@@ -202,7 +228,8 @@ pub async fn show(
     let p = visible(&db, &code, v.as_ref())?;
     let mut out = db.query_row(
         "SELECT p.person_name, p.person_salt, p.amount, d.unit, p.note, p.done_on, p.has_photo, p.photo_sha,
-           p.copy_sha, p.review_note, p.sent_at, p.reviewed_at, d.id, d.title, g.slug, g.name, p.is_public, p.claimed
+           p.copy_sha, p.review_note, p.sent_at, p.reviewed_at, d.id, d.title, g.slug, g.name, p.is_public, p.claimed,
+           p.before_sha, p.before_copy
          FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id WHERE p.id = ?",
         [p.id],
         |r| {
@@ -217,6 +244,7 @@ pub async fn show(
                 "drive": { "id": r.get::<_, i64>(12)?, "title": r.get::<_, String>(13)? },
                 "group": { "slug": r.get::<_, String>(14)?, "name": r.get::<_, String>(15)? },
                 "is_public": r.get::<_, bool>(16)?, "claimed": r.get::<_, Option<f64>>(17)?,
+                "before_sha": r.get::<_, Option<String>>(18)?, "before_copy": r.get::<_, Option<String>>(19)?,
             }))
         },
     )?;
@@ -238,7 +266,7 @@ pub async fn picture(
     Visitor(v): Visitor,
     Path((code, size)): Path<(String, String)>,
 ) -> Res<impl IntoResponse> {
-    if size != "full" && size != "thumb" {
+    if !["full", "thumb", "before"].contains(&size.as_str()) {
         return Err(missing("Photo"));
     }
     let path = {
@@ -296,7 +324,8 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
     let mut seen: HashMap<i64, Vec<Seen>> = HashMap::new();
     let mut q = db.prepare(
         "SELECT p.id, p.code, p.person_name, p.amount, d.unit, p.note, p.done_on, p.taken_on, p.sent_at,
-           d.title, g.name, g.id, p.photo_sha, p.look, p.user_id
+           d.title, g.name, g.id, p.photo_sha, p.look, p.user_id,
+           d.id, p.before_look
          FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
          JOIN members m ON m.group_id = g.id AND m.user_id = ?1 AND m.role = 'organiser'
          WHERE p.status = 'pending' ORDER BY p.sent_at, p.id",
@@ -335,6 +364,14 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
             slot.insert(all);
         }
         let look = u64::from_str_radix(&look, 16).ok();
+        let before: Option<String> = r.get(16)?;
+        let before_look = before.as_ref().and_then(|b| u64::from_str_radix(b, 16).ok());
+        if look
+            .zip(before_look)
+            .is_some_and(|(a, b)| photo::looks_alike(a, b))
+        {
+            notes.push(json!({ "kind": "unchanged" }));
+        }
         for x in seen[&group].iter().filter(|x| x.id != id) {
             let same = x.sha == sha;
             let alike = look.zip(x.look).is_some_and(|(a, b)| photo::looks_alike(a, b));
@@ -349,6 +386,7 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
             "code": r.get::<_, String>(1)?, "name": r.get::<_, Option<String>>(2)?, "amount": r.get::<_, f64>(3)?,
             "unit": r.get::<_, String>(4)?, "note": r.get::<_, String>(5)?, "done_on": done, "taken_on": taken,
             "sent_at": r.get::<_, String>(8)?, "drive": r.get::<_, String>(9)?, "group": r.get::<_, String>(10)?,
+            "drive_id": r.get::<_, i64>(15)?, "has_before": before.is_some(),
             "yours": r.get::<_, Option<i64>>(14)? == Some(u.id), "look_at": notes,
         }));
     }
@@ -406,19 +444,26 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
         params![to, note, u.id, now(), p.id],
     )?;
     if verdict == "approve" {
-        let facts = tx.query_row(
-            "SELECT g.name, d.title, p.amount, d.unit, p.done_on, p.photo_sha, p.copy_sha, p.person_salt, p.person_name
+        let (mut facts, before) = tx.query_row(
+            "SELECT g.name, d.title, p.amount, d.unit, p.done_on, p.photo_sha, p.copy_sha, p.person_salt, p.person_name,
+               p.before_sha, p.before_copy
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id WHERE p.id = ?",
             [p.id],
             |r| {
-                Ok(json!({
+                let facts = json!({
                     "group": r.get::<_, String>(0)?, "drive": r.get::<_, String>(1)?,
                     "amount": r.get::<_, f64>(2)?, "unit": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?,
                     "photo": r.get::<_, String>(5)?, "copy": r.get::<_, String>(6)?,
                     "person": record::person(&r.get::<_, String>(7)?, &r.get::<_, String>(8)?),
-                }))
+                });
+                let before = r.get::<_, Option<String>>(9)?.zip(r.get::<_, Option<String>>(10)?);
+                Ok((facts, before))
             },
         )?;
+        if let Some((sha, copy)) = before {
+            facts["before"] = json!(sha);
+            facts["before_copy"] = json!(copy);
+        }
         record::append(&tx, "approve", &p.code, facts)?;
     } else if verdict == "revoke" {
         record::append(&tx, "revoke", &p.code, json!({}))?;

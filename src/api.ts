@@ -84,7 +84,7 @@ export type Group = {
   join_code?: string
   members?: Member[]
 }
-export type DrivePage = Drive & { group: { slug: string; name: string }; role: Role; wall: WallItem[]; join_code?: string }
+export type DrivePage = Drive & { group: { slug: string; name: string }; role: Role; wall: WallItem[]; join_code?: string; by_person?: { name: string | null; amount: number; proofs: number }[] }
 export type Status = 'pending' | 'approved' | 'rejected' | 'revoked'
 export type MyProof = {
   code: string
@@ -103,6 +103,7 @@ export type MyProof = {
 }
 export type LookAt =
   | { kind: 'date'; taken_on: string }
+  | { kind: 'unchanged' }
   | { kind: 'same' | 'alike'; code: string; name: string | null; drive: string }
 export type Waiting = {
   code: string
@@ -113,7 +114,9 @@ export type Waiting = {
   done_on: string
   taken_on: string | null
   drive: string
+  drive_id: number
   group: string
+  has_before: boolean
   yours: boolean
   look_at: LookAt[]
 }
@@ -129,6 +132,9 @@ export type Proof = {
   has_photo: boolean
   photo_sha: string
   copy_sha: string
+  /** Only if they also sent a photo from before the work. */
+  before_sha: string | null
+  before_copy: string | null
   review_note: string
   /** What the member sent, if the organiser approved a different amount. */
   claimed: number | null
@@ -158,4 +164,4 @@ export const today = (plus = 0) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 export const spaced = (code: string) => code.replace(/(.{4})(?=.)/g, '$1-')
-export const photo = (code: string, size: 'full' | 'thumb') => `/api/proofs/${code}/photo/${size}`
+export const photo = (code: string, size: 'full' | 'thumb' | 'before') => `/api/proofs/${code}/photo/${size}`

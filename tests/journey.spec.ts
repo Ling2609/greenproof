@@ -259,3 +259,58 @@ test('approving at the bottom of a phone screen shows that it worked', async ({ 
   await page.getByRole('button', { name: 'Approve' }).last().click()
   await expect(page.getByText("Approved Tan Wei Jie's proof.")).toBeInViewport()
 })
+
+test('before and after photos are both checked against the record', async ({ page }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/d/2')
+  await page.getByRole('link', { name: /Hafiz Osman/ }).click()
+  await expect(page.getByAltText('The place before the work')).toBeVisible()
+  await expect(page.getByText('The before photo matches the record.')).toBeVisible()
+  await page.getByLabel('Original photo').setInputFiles('server/demo/river-before.jpg')
+  await expect(page.getByText('This is the original before photo that was sent.')).toBeVisible()
+
+  await page.route('**/photo/before', (r) => r.fulfill({ path: 'server/demo/river.jpg' }))
+  await page.reload()
+  await expect(page.getByText('The before photo is different from the record.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'This proof does not check out' })).toBeVisible()
+})
+
+test('organisers get a list of who did how much, which prints only if they ask', async ({ page }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/d/3')
+  const row = page.getByRole('row', { name: 'Hafiz Osman 31 litres of oil 1 proof' })
+  await expect(row).toBeVisible()
+  await page.emulateMedia({ media: 'print' })
+  await expect(row).toBeHidden()
+  await page.emulateMedia({ media: 'screen' })
+  await page.getByLabel('Include it in the printed report').check()
+  await page.emulateMedia({ media: 'print' })
+  await expect(row).toBeVisible()
+})
+
+test('a finished drive can be run again', async ({ page }) => {
+  await signIn(page, 'organiser')
+  await page.goto('/d/3')
+  await page.getByRole('link', { name: 'Run it again' }).click()
+  await expect(page.getByLabel("What you're counting")).toHaveValue('litres of oil')
+  const days = async (label: string) => Date.parse(await page.getByLabel(label).inputValue()) / 86_400_000
+  expect((await days('Last day')) - (await days('First day'))).toBe(50)
+  await page.getByLabel('Name').fill('Oil collection, round two')
+  await page.getByRole('button', { name: 'Start drive' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Oil collection, round two' })).toBeVisible()
+  await expect(page.getByText('No approved proof yet')).toBeVisible()
+})
+
+test('a long review list can be narrowed to one drive', async ({ page }) => {
+  const w = (n: number, drive_id: number, drive: string) => ({
+    code: `CODE${n}`, name: `Person ${n}`, amount: n, unit: 'trees', note: '', done_on: '2026-01-05', taken_on: null,
+    drive, drive_id, group: 'G', has_before: false, yours: false, look_at: [],
+  })
+  await page.route('**/api/review', (r) => r.fulfill({ json: [w(1, 1, 'Trees'), w(2, 2, 'River'), w(3, 1, 'Trees')] }))
+  await signIn(page, 'organiser')
+  await page.goto('/review')
+  await page.getByLabel('Drive').selectOption('Trees (2)')
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Person 1', 'Person 3'])
+  await page.getByLabel('Drive').selectOption('All drives (3)')
+  await expect(page.getByRole('heading', { level: 2 })).toHaveCount(3)
+})

@@ -19,6 +19,8 @@ export type Facts = {
   done_on?: string
   photo?: string
   copy?: string
+  before?: string
+  before_copy?: string
   person?: string
 }
 export const facts = (e: Entry) => JSON.parse(e.body) as Facts
@@ -45,7 +47,7 @@ export async function checkRecord({ entries, anchors }: RecordCopy): Promise<str
 export type Line = { ok: boolean; text: string }
 
 /** Compares a proof's page with what the record says about it. */
-export async function checkProof(p: Proof, part: RecordPart, photo: ArrayBuffer | null) {
+export async function checkProof(p: Proof, part: RecordPart, photo: ArrayBuffer | null, before: ArrayBuffer | null) {
   const about = part.about.map(facts).filter((f) => f.ref === p.ref)
   const f = about.find((x) => x.kind === 'approve')
   if (!f) return { lines: [{ ok: false, text: 'This proof is not in the public record.' }], entry: null }
@@ -75,6 +77,10 @@ export async function checkProof(p: Proof, part: RecordPart, photo: ArrayBuffer 
   if (photo) {
     const ok = (await sha256(photo)) === f.copy
     lines.push({ ok, text: ok ? 'The photo matches the record.' : 'The photo is different from the record.' })
+  }
+  if (before) {
+    const ok = (await sha256(before)) === f.before_copy
+    lines.push({ ok, text: ok ? 'The before photo matches the record.' : 'The before photo is different from the record.' })
   }
   if (about.some((x) => x.kind === 'revoke')) lines.push({ ok: false, text: 'The record says this approval was withdrawn.' })
   return { lines, entry: f }

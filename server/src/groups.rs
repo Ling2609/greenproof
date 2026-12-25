@@ -456,6 +456,23 @@ pub fn erase(app: &App, slug: &str) -> Res<()> {
     Ok(())
 }
 
+/// Who did how much, biggest first. Proof whose owner took their name off it is
+/// added up in one line without a name, even if their account still exists.
+fn by_person(c: &Connection, drive: i64) -> rusqlite::Result<Vec<Value>> {
+    c.prepare(
+        "SELECT u.name, sum(p.amount), count(*) FROM proofs p
+         LEFT JOIN users u ON u.id = p.user_id AND p.person_name IS NOT NULL
+         WHERE p.drive_id = ? AND p.status = 'approved'
+         GROUP BY u.id ORDER BY u.id IS NULL, 2 DESC, u.name",
+    )?
+    .query_map([drive], |r| {
+        Ok(json!({
+            "name": r.get::<_, Option<String>>(0)?, "amount": r.get::<_, f64>(1)?, "proofs": r.get::<_, i64>(2)?,
+        }))
+    })?
+    .collect()
+}
+
 pub async fn show_drive(
     State(app): State<Arc<App>>,
     Visitor(v): Visitor,
@@ -475,6 +492,7 @@ pub async fn show_drive(
     let role = role(&db, gid, v.as_ref())?;
     if role.as_deref() == Some("organiser") {
         d["join_code"] = json!(join);
+        d["by_person"] = by_person(&db, id)?.into();
     }
     d["role"] = json!(role);
     d["wall"] = wall(&db, "d.id", id)?.into();

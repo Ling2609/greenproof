@@ -97,6 +97,14 @@ impl App {
         hits.push(Instant::now());
         Ok(())
     }
+
+    /// Takes back one call, so that only the ones that fail count.
+    pub fn forgive(&self, key: &str) {
+        let mut all = self.tries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hits) = all.get_mut(key) {
+            hits.pop();
+        }
+    }
 }
 
 /// Runs slow work without holding up other requests.

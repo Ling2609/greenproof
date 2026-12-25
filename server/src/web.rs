@@ -52,7 +52,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route(
             "/drives/{id}/proofs",
-            post(proofs::send).layer(DefaultBodyLimit::max(proofs::MAX_UPLOAD + (64 << 10))),
+            post(proofs::send).layer(DefaultBodyLimit::max(2 * proofs::MAX_UPLOAD + (64 << 10))),
         )
         .route("/my/proofs", get(proofs::mine))
         .route("/review", get(proofs::queue))

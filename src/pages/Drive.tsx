@@ -1,6 +1,6 @@
-import { useEffect, useState, type DragEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, day, today, unreachable, useLoad, type Drive, type DrivePage as Page } from '../api'
+import { useEffect, useId, useState, type DragEvent } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { api, day, num, today, unreachable, useLoad, type Drive, type DrivePage as Page } from '../api'
 import { useMe } from '../me'
 import { keep } from '../outbox'
 import { Area, Confirm, Failed, Form, Input, Problem, Progress, Qr, Title, Wait, Wall } from '../ui'
@@ -27,6 +27,7 @@ export function DrivePage() {
                 <Link className="btn-quiet" to={`/d/${id}/poster`}>Make a poster</Link>
                 <button className="btn-quiet" onClick={() => print()}>Print report</button>
                 <Link className="btn-quiet" to={`/d/${id}/edit`}>Edit drive</Link>
+                <Link className="btn-quiet" to={`/g/${d.group.slug}/new-drive?like=${id}`}>Run it again</Link>
               </>
             )}
           </div>
@@ -39,12 +40,48 @@ export function DrivePage() {
           <p className="mt-3 hidden text-sm print:block">Printed on {day(today())}. Each proof was a photo checked by an organiser. See the current numbers at {location.host}/d/{d.id}</p>
         </div>
       </header>
+      {!!d.by_person?.length && <People list={d.by_person} unit={d.unit} />}
       <section>
         <h2 className="mb-4">Approved photos</h2>
         {d.wall.length ? <Wall items={d.wall} /> : <p>None to show yet. Photos appear here once they're approved, if the person who took them agrees.</p>}
       </section>
     </div>
   )
+}
+
+/** Only organisers get this list, so it prints only if they ask for it. */
+function People({ list, unit }: { list: NonNullable<Page['by_person']>; unit: string }) {
+  const [printed, setPrinted] = useState(false)
+  return (
+    <section className={printed ? '' : 'no-print'}>
+      <h2>Who did how much</h2>
+      <div className="no-print mt-1 flex flex-wrap items-center justify-between gap-x-6">
+        <p>Only organisers see this list.</p>
+        <label className="flex min-h-11 items-center gap-3">
+          <input type="checkbox" className="size-6 shrink-0 accent-leaf" checked={printed} onChange={(e) => setPrinted(e.target.checked)} />
+          Include it in the printed report
+        </label>
+      </div>
+      <table className="mt-3 w-full border-y-2 border-line text-left">
+        <thead className="sr-only"><tr><th scope="col">Name</th><th scope="col">Amount</th><th scope="col">Approved proofs</th></tr></thead>
+        <tbody className="divide-y-2 divide-line">
+          {list.map((p, i) => (
+            <tr key={i} className="break-inside-avoid">
+              <th scope="row" className="py-2.5 pr-4">{p.name ?? <span className="font-normal">People who took their name off</span>}</th>
+              <td className="py-2.5 pr-4 text-right font-bold">{num(p.amount)} {unit}</td>
+              <td className="w-24 py-2.5 text-right text-soft">{p.proofs} {p.proofs === 1 ? 'proof' : 'proofs'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  )
+}
+
+/** The same drive again: it starts today and lasts as long as last time. */
+function again(d: Page): Drive {
+  const days = Math.round((Date.parse(d.ends_on) - Date.parse(d.starts_on)) / 86_400_000)
+  return { ...d, starts_on: today(), ends_on: today(days) }
 }
 
 const Fields = ({ d }: { d?: Drive }) => (
@@ -63,16 +100,28 @@ const values = (f: FormData) => ({ ...Object.fromEntries(f), goal: f.get('goal')
 
 export function NewDrive() {
   const { slug } = useParams()
+  const like = useSearchParams()[0].get('like')
+  return like ? <Repeat id={like} slug={slug!} /> : <DriveForm slug={slug!} />
+}
+
+function Repeat({ id, slug }: { id: string; slug: string }) {
+  const { data: d, error, again: retry } = useLoad<Page>(`/drives/${encodeURIComponent(id)}`)
+  if (error) return <Failed error={error} again={retry} />
+  return d ? <DriveForm slug={slug} d={again(d)} /> : <Wait />
+}
+
+function DriveForm({ slug, d }: { slug: string; d?: Drive }) {
   const go = useNavigate()
   return (
     <div className="page-narrow">
       <Title>Start a drive</Title>
       <h1>Start a drive</h1>
+      {d && <p className="mt-3">This is a copy of {d.title}. Check the dates, and change anything else that's different this time.</p>}
       <div className="sheet mt-6">
         <Form button="Start drive" busy="Starting…" onSend={async (f) => {
           const { id } = await api<{ id: number }>(`/groups/${slug}/drives`, 'POST', values(f))
           go(`/d/${id}`)
-        }}><Fields /></Form>
+        }}><Fields d={d} /></Form>
       </div>
     </div>
   )
@@ -154,6 +203,7 @@ export function SendProof() {
   const go = useNavigate()
   const { data: d, error, again } = useLoad<Page>(`/drives/${id}`)
   const [file, setFile] = useState<File | null>(null)
+  const [before, setBefore] = useState<File | null>(null)
   if (error) return <Failed error={error} again={again} />
   if (!d) return <Wait />
   if (!d.role)
@@ -188,16 +238,18 @@ export function SendProof() {
           for (const k of ['amount', 'done_on', 'note']) body.set(k, f.get(k)!)
           body.set('is_public', String(f.get('is_public') === 'on'))
           body.set('photo', file)
+          if (before) body.set('before', before)
           try {
             const { code } = await api<{ code: string }>(`/drives/${id}/proofs`, 'POST', body)
             go(`/p/${code}`)
           } catch (e) {
             if (!unreachable(e)) throw e
-            await keep(me!.email, d, body, file)
+            await keep(me!.email, d, body, file, before)
             go('/')
           }
         }}>
-          <PhotoPicker file={file} onPick={setFile} />
+          <PhotoPicker label="Photo" alt="The photo you chose" file={file} onPick={setFile} />
+          <PhotoPicker small label="Before photo (optional)" alt="The before photo you chose" file={before} onPick={setBefore} hint="If you took one before you started, add it to show what changed." />
           <div className="grid gap-5 sm:grid-cols-2">
             <Input label={`How many ${d.unit}?`} name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" max="1000000" required />
             <Input label="Day you did it" name="done_on" type="date" required min={d.starts_on} max={last} defaultValue={last} />
@@ -214,7 +266,10 @@ export function SendProof() {
   )
 }
 
-function PhotoPicker({ file, onPick }: { file: File | null; onPick: (f: File | null) => void }) {
+type Picker = { label: string; alt: string; hint?: string; small?: boolean; file: File | null; onPick: (f: File | null) => void }
+
+function PhotoPicker({ label, alt, hint, small, file, onPick }: Picker) {
+  const id = useId()
   const [url, setUrl] = useState('')
   const [bad, setBad] = useState(false)
   const [over, setOver] = useState(false)
@@ -236,23 +291,25 @@ function PhotoPicker({ file, onPick }: { file: File | null; onPick: (f: File | n
   }
   return (
     <div>
-      <p className="mb-1 font-bold" id="photo-label">Photo</p>
+      <p className="mb-1 font-bold" id={id}>{label}</p>
+      {hint && <p className="mb-2 text-sm text-soft">{hint}</p>}
       <label
         onDragOver={(e) => { e.preventDefault(); setOver(true) }}
         onDragLeave={() => setOver(false)}
         onDrop={drop}
-        className={`relative grid min-h-52 cursor-pointer place-items-center overflow-hidden rounded-md border-2 border-dashed text-center has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-leaf-2 ${over ? 'border-leaf bg-tag-2' : 'border-leaf-2 bg-mist'}`}
+        className={`relative grid ${small ? 'min-h-24' : 'min-h-52'} cursor-pointer place-items-center overflow-hidden rounded-md border-2 border-dashed text-center has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-leaf-2 ${over ? 'border-leaf bg-tag-2' : 'border-leaf-2 bg-mist'}`}
       >
-        <input type="file" accept="image/*" aria-labelledby="photo-label" className="absolute inset-0 cursor-pointer opacity-0" onChange={(e) => pick(e.target.files?.[0])} />
+        <input type="file" accept="image/*" aria-labelledby={id} className="absolute inset-0 cursor-pointer opacity-0" onChange={(e) => pick(e.target.files?.[0])} />
         {file && url && !bad ? (
           <>
-            <img src={url} alt="The photo you chose" className="max-h-96 w-full object-contain" onError={() => setBad(true)} />
+            <img src={url} alt={alt} className="max-h-96 w-full object-contain" onError={() => setBad(true)} />
             <span className="pointer-events-none absolute right-3 bottom-3 rounded-md bg-white px-3 pt-1.5 pb-1 font-bold">Change photo</span>
           </>
         ) : (
-          <span className="p-6"><span className="link">Take or choose a photo</span><span className="mt-1 block text-sm text-soft">JPEG, PNG or WebP, up to 20 MB</span></span>
+          <span className={small ? 'p-4' : 'p-6'}><span className="link">Take or choose a photo</span><span className="mt-1 block text-sm text-soft">JPEG, PNG or WebP, up to 20 MB</span></span>
         )}
       </label>
+      {small && file && <button type="button" className="link min-h-11" onClick={() => { onPick(null); setBad(false) }}>Remove this photo</button>}
       {bad && <div className="mt-2"><Problem>This browser can't open {file?.name}. Choose a JPEG, PNG or WebP photo.</Problem></div>}
     </div>
   )

@@ -22,6 +22,7 @@ test('proof made without a connection is sent once it returns', async ({ page, c
   await page.getByRole('link', { name: 'Mangrove planting, Kuala Selangor' }).first().click()
   await expect(page.getByRole('heading', { level: 1, name: 'Mangrove planting' })).toBeVisible()
   await page.getByRole('link', { name: 'Send proof' }).click()
+  await page.getByLabel('Before photo (optional)').setInputFiles('server/demo/river-before.jpg')
   await fill(page, '7', 'server/demo/oil.jpg')
   await expect(page.getByRole('heading', { name: '1 proof is still on this device' })).toBeVisible()
 
@@ -33,6 +34,8 @@ test('proof made without a connection is sent once it returns', async ({ page, c
   await context.setOffline(false)
   await expect(later.getByRole('link', { name: '7 trees' })).toBeVisible()
   await expect(later.getByRole('heading', { name: 'still on this device' })).toBeHidden()
+  await later.getByRole('link', { name: '7 trees' }).click()
+  await expect(later.getByAltText('The place before the work')).toBeVisible()
 })
 
 test('an answer that gets lost does not send the proof twice', async ({ page }) => {

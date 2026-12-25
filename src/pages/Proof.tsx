@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, day, message, num, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
 import { canCheck, checkProof, sha256, type Facts, type Line } from '../check'
-import { Area, Changed, Confirm, Failed, Flag, Form, Qr, Title, Wait } from '../ui'
+import { Area, Changed, Confirm, Failed, Flag, Form, Qr, Tag, Title, Wait } from '../ui'
 
 export default function ProofPage() {
   const { code = '' } = useParams()
@@ -49,7 +49,18 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
 
       <article className="overflow-hidden rounded-lg bg-white md:grid md:grid-cols-[1.25fr_1fr] print:grid print:grid-cols-2 print:border-2 print:border-line">
         {p.has_photo ? (
-          <img src={photo(p.code, 'full')} alt={`Photo sent as proof of ${what}`} className="h-full max-h-[36rem] w-full bg-ink object-contain" />
+          <div className="flex flex-col bg-ink">
+            {p.before_copy && (
+              <div className="relative grow">
+                <img src={photo(p.code, 'before')} alt="The place before the work" className="h-full max-h-[36rem] w-full object-contain print:max-h-72" />
+                <Tag>Before</Tag>
+              </div>
+            )}
+            <div className="relative grow">
+              <img src={photo(p.code, 'full')} alt={`Photo sent as proof of ${what}`} className={`h-full max-h-[36rem] w-full object-contain ${p.before_copy ? 'print:max-h-72' : ''}`} />
+              {p.before_copy && <Tag>After</Tag>}
+            </div>
+          </div>
         ) : (
           <div className="grid min-h-56 place-items-center bg-mist p-6 text-center text-soft">The person who sent this deleted their photo and name.</div>
         )}
@@ -92,9 +103,10 @@ function useCheck(p: Proof, listed: boolean) {
   useEffect(() => {
     if (!listed || !canCheck()) return
     let on = true
-    const pic = p.has_photo ? fetch(photo(p.code, 'full')).then((r) => (r.ok ? r.arrayBuffer() : null)) : null
-    Promise.all([api<RecordPart>(`/proofs/${p.code}/record`), pic])
-      .then(([part, bytes]) => checkProof(p, part, bytes))
+    const pic = (size: 'full' | 'before', there: boolean) =>
+      there ? fetch(photo(p.code, size)).then((r) => (r.ok ? r.arrayBuffer() : null)) : null
+    Promise.all([api<RecordPart>(`/proofs/${p.code}/record`), pic('full', p.has_photo), pic('before', p.has_photo && !!p.before_copy)])
+      .then(([part, bytes, before]) => checkProof(p, part, bytes, before))
       .then((r) => on && setResult(r), (e) => on && setProblem(message(e)))
     return () => {
       on = false
@@ -115,7 +127,8 @@ function Checks({ p, result, problem }: { p: Proof; result?: Result; problem: st
     if (!f) return
     const h = await sha256(await f.arrayBuffer())
     if (h === p.photo_sha) setOwn({ ok: true, text: 'This is the original photo that was sent.' })
-    else if (h === p.copy_sha) setOwn({ ok: true, text: 'This is the copy of the photo shown on this page.' })
+    else if (h === p.before_sha) setOwn({ ok: true, text: 'This is the original before photo that was sent.' })
+    else if (h === p.copy_sha || h === p.before_copy) setOwn({ ok: true, text: 'This is the copy of the photo shown on this page.' })
     else setOwn({ ok: false, text: 'This file is not the one that was sent. Editing, screenshots, chat apps and iPhone format conversion all change a file, so try the untouched original.' })
   }
   if (!canCheck()) return <p className="no-print">To check this proof against the public record, open this page over https.</p>

@@ -163,7 +163,8 @@ pub async fn sign_up(
     Caller(ip): Caller,
     Json(q): Json<SignUp>,
 ) -> Res<impl IntoResponse> {
-    app.limit(format!("signup {ip}"), 20, 60)?;
+    // A whole club at an event can share one address.
+    app.limit(format!("signup {ip}"), 200, 60)?;
     let name = text("Your name", &q.name, 1, 80)?;
     let email = good_email(&q.email)?;
     good_password(&q.password)?;
@@ -204,8 +205,12 @@ pub async fn sign_in(
     Json(q): Json<SignIn>,
 ) -> Res<impl IntoResponse> {
     let email = q.email.trim().to_lowercase();
-    app.limit(format!("signin {ip} {}", sha256(email.as_bytes())), 10, 15)?;
-    app.limit(format!("signin {ip}"), 100, 15)?;
+    let (this, any) = (
+        format!("signin {ip} {}", sha256(email.as_bytes())),
+        format!("signin {ip}"),
+    );
+    app.limit(this.clone(), 10, 15)?;
+    app.limit(any.clone(), 100, 15)?;
     let found: Option<(i64, String)> = app
         .db()
         .query_row("SELECT id, password FROM users WHERE email = ?", [&email], |r| {
@@ -227,6 +232,8 @@ pub async fn sign_in(
             "That email and password do not match.".into(),
         )
     })?;
+    app.forgive(&this);
+    app.forgive(&any);
     Ok((start_session(&app, id)?, Json(json!({ "ok": true }))))
 }
 
@@ -356,7 +363,7 @@ pub async fn delete_me(State(app): State<Arc<App>>, u: User, Json(q): Json<Leave
 pub fn forget(c: &Connection, which: &str, id: i64) -> rusqlite::Result<usize> {
     c.execute(
         &format!(
-            "UPDATE proofs SET person_name = NULL, person_salt = NULL, note = '', look = '',
+            "UPDATE proofs SET person_name = NULL, person_salt = NULL, note = '', look = '', before_look = NULL,
              taken_on = NULL, has_photo = 0, is_public = 0 WHERE {which}"
         ),
         [id],
@@ -436,7 +443,7 @@ pub async fn confirm_notify(
     Caller(ip): Caller,
     Json(q): Json<Confirm>,
 ) -> Res<Json<Value>> {
-    app.limit(format!("confirm-mail {ip}"), 20, 60)?;
+    app.limit(format!("confirm-mail {ip}"), 200, 60)?;
     let mut db = app.db();
     let tx = db.transaction()?;
     let n = tx.execute(
@@ -473,7 +480,7 @@ pub async fn forgot(
         ));
     };
     let email = good_email(&q.email)?;
-    app.limit(format!("forgot {ip}"), 10, 60)?;
+    app.limit(format!("forgot {ip}"), 60, 60)?;
     app.limit(format!("forgot {}", sha256(email.as_bytes())), 3, 60)?;
     if let Ok(t) = make_reset(&app, &email) {
         let text = format!(
@@ -498,7 +505,7 @@ pub async fn reset(
     Caller(ip): Caller,
     Json(q): Json<Reset>,
 ) -> Res<impl IntoResponse> {
-    app.limit(format!("reset {ip}"), 20, 60)?;
+    app.limit(format!("reset {ip}"), 60, 60)?;
     good_password(&q.password)?;
     let hash = off_thread(move || hash_password(&q.password)).await??;
     let id: i64 = {

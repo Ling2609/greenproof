@@ -144,6 +144,11 @@ export function Thumb({ code, className }: { code: string; className: string }) 
   return <img src={photo(code, 'thumb')} alt="" loading="lazy" onError={() => setLost(true)} className={`rounded-md bg-line object-cover ${className}`} />
 }
 
+/** Names a photo in its corner, when there is one from before and one from after. */
+export const Tag = ({ children }: { children: string }) => (
+  <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-tag px-3 pt-1.5 pb-1 font-bold text-ink">{children}</span>
+)
+
 /** Says that something worked, and stays on screen however far down the page someone is. */
 export const Said = ({ children }: { children: string }) => (
   <p role="status" className="sticky top-3 z-10 rounded-md bg-leaf px-4 pt-3 pb-2.5 font-bold text-white shadow-lg empty:hidden">{children}</p>

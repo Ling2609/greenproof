@@ -2,16 +2,19 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, day, photo, useLoad, type LookAt, type Waiting } from '../api'
 import { useMe } from '../me'
-import { Area, Failed, Form, Input, Said, Title, Wait } from '../ui'
+import { Area, Failed, Form, Input, Said, Tag, Title, Wait } from '../ui'
 
 export default function Review() {
   const { refresh } = useMe()
   const { data, error, again } = useLoad<Waiting[]>('/review')
   const [said, setSaid] = useState('')
+  const [only, setOnly] = useState(0)
   if (error) return <Failed error={error} again={again} />
   if (!data) return <Wait />
   const list = data.filter((w) => !w.yours)
   const own = data.length - list.length
+  const drives = new Map(list.map((w) => [w.drive_id, w.drive]))
+  const shown = drives.has(only) ? list.filter((w) => w.drive_id === only) : list
   const done = async (words: string) => {
     setSaid(words)
     await Promise.all([again(), refresh()])
@@ -23,8 +26,17 @@ export default function Review() {
       <Said>{said}</Said>
       {list.length === 0 && <p>New proof shows up here as soon as someone sends it.</p>}
       {own > 0 && <p>{own === 1 ? 'One proof you sent yourself is' : `${own} proofs you sent yourself are`} waiting for another organiser.</p>}
+      {drives.size > 1 && (
+        <label className="block max-w-md font-bold">
+          Drive
+          <select className="field mt-1 font-normal" value={drives.has(only) ? only : 0} onChange={(e) => setOnly(Number(e.target.value))}>
+            <option value={0}>All drives ({list.length})</option>
+            {[...drives].map(([id, title]) => <option key={id} value={id}>{title} ({list.filter((w) => w.drive_id === id).length})</option>)}
+          </select>
+        </label>
+      )}
       <ul className="space-y-6">
-        {list.map((w) => <Card key={w.code} w={w} done={done} />)}
+        {shown.map((w) => <Card key={w.code} w={w} done={done} />)}
       </ul>
     </div>
   )
@@ -36,9 +48,10 @@ function Card({ w, done }: { w: Waiting; done: (s: string) => Promise<void> }) {
   const changed = amount !== '' && Number(amount) !== w.amount
   return (
     <li className="grid overflow-hidden rounded-lg bg-white md:grid-cols-[1.15fr_1fr]">
-      <a href={photo(w.code, 'full')} target="_blank" rel="noreferrer" className="block bg-ink" aria-label={`Open ${w.name}'s photo full size`}>
-        <img src={photo(w.code, 'full')} alt={`Sent by ${w.name}`} className="h-full max-h-[34rem] w-full object-contain" />
-      </a>
+      <div className="flex flex-col bg-ink">
+        {w.has_before && <Pic w={w} size="before" label="Before" />}
+        <Pic w={w} size="full" label={w.has_before ? 'After' : ''} />
+      </div>
       <div className="space-y-4 p-5 sm:p-7">
         <div>
           <h2>{w.name}</h2>
@@ -76,8 +89,19 @@ function Card({ w, done }: { w: Waiting; done: (s: string) => Promise<void> }) {
   )
 }
 
+/** Loads only once it's close to the screen, so a long list stays light on a phone. */
+const Pic = ({ w, size, label }: { w: Waiting; size: 'full' | 'before'; label: string }) => (
+  <div className="relative grow">
+    <a href={photo(w.code, size)} target="_blank" rel="noreferrer" className="block h-full" aria-label={`Open ${w.name}'s ${size === 'before' ? 'before photo' : 'photo'} full size`}>
+      <img src={photo(w.code, size)} loading="lazy" alt={size === 'before' ? `Before, sent by ${w.name}` : `Sent by ${w.name}`} className="h-full max-h-[34rem] min-h-60 w-full object-contain" />
+    </a>
+    {label && <Tag>{label}</Tag>}
+  </div>
+)
+
 function Note({ n }: { n: LookAt }) {
   if (n.kind === 'date') return <>The camera says this was taken on {day(n.taken_on)}.</>
+  if (n.kind === 'unchanged') return <>The before and after photos look almost the same.</>
   return (
     <>
       {n.kind === 'same' ? 'Exactly the same photo as ' : 'Looks a lot like '}

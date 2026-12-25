@@ -105,6 +105,12 @@ CREATE TABLE confirms (
 -- What the member sent, kept only when the organiser approved a different amount.
 ALTER TABLE proofs ADD COLUMN claimed REAL;
 ",
+    "
+-- An optional photo of the same place before the work.
+ALTER TABLE proofs ADD COLUMN before_sha TEXT;
+ALTER TABLE proofs ADD COLUMN before_copy TEXT;
+ALTER TABLE proofs ADD COLUMN before_look TEXT;
+",
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
