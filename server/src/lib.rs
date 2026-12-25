@@ -7,8 +7,10 @@ pub mod error;
 pub mod groups;
 pub mod mail;
 pub mod photo;
+pub mod preview;
 pub mod proofs;
 pub mod record;
+pub mod team;
 pub mod util;
 pub mod web;
 

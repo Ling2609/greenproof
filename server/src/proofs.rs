@@ -3,7 +3,7 @@ use crate::{
     auth::{User, Visitor, forget},
     error::{Fail, Res, bad, broken, conflict, denied, missing},
     groups::role,
-    off_thread, photo, record,
+    off_thread, photo, record, team,
     util::{amount, code, latest_today, now, parse_date, text, tidy_code},
 };
 use axum::{
@@ -45,6 +45,8 @@ pub struct Claim {
     pub note: String,
     pub done_on: String,
     pub is_public: bool,
+    /// The rejected proof that this one replaces.
+    pub again: Option<String>,
 }
 
 /// Saves a proof that is waiting to be checked.
@@ -116,6 +118,9 @@ pub fn save(
         remove_files(app, &code);
         return Err(e);
     }
+    if let Some(old) = &claim.again {
+        crate::team::carry_over(&db, &tidy_code(old), &code, u.id)?;
+    }
     Ok(code)
 }
 
@@ -131,6 +136,7 @@ pub async fn send(
         note: String::new(),
         done_on: String::new(),
         is_public: false,
+        again: None,
     };
     let (mut data, mut before) = (None, None);
     let too_big = || {
@@ -162,6 +168,7 @@ pub async fn send(
             "note" => claim.note = v,
             "done_on" => claim.done_on = v,
             "is_public" => claim.is_public = v == "true",
+            "again" => claim.again = Some(v),
             _ => {}
         }
     }
@@ -178,15 +185,15 @@ pub async fn send(
     Ok(Json(json!({ "code": code })))
 }
 
-struct Proof {
-    id: i64,
-    code: String,
-    group: i64,
-    user: Option<i64>,
-    status: String,
+pub struct Proof {
+    pub id: i64,
+    pub code: String,
+    pub group: i64,
+    pub user: Option<i64>,
+    pub status: String,
 }
 
-fn find(c: &Connection, code: &str) -> Res<Proof> {
+pub fn find(c: &Connection, code: &str) -> Res<Proof> {
     c.query_row(
         "SELECT p.id, p.code, d.group_id, p.user_id, p.status
          FROM proofs p JOIN drives d ON d.id = p.drive_id WHERE p.code = ?",
@@ -205,10 +212,13 @@ fn find(c: &Connection, code: &str) -> Res<Proof> {
     .ok_or_else(|| missing("Proof"))
 }
 
-/// Unapproved proofs exist only for their owner and the group's organisers.
+/// Unapproved proofs exist only for the people on them and the group's organisers.
 fn visible(c: &Connection, code: &str, v: Option<&User>) -> Res<Proof> {
     let p = find(c, code)?;
-    let theirs = v.is_some_and(|u| p.user == Some(u.id));
+    let theirs = match v {
+        Some(u) => p.user == Some(u.id) || team::has(c, p.id, u.id)?,
+        None => false,
+    };
     if matches!(p.status.as_str(), "approved" | "revoked")
         || theirs
         || role(c, p.group, v)?.as_deref() == Some("organiser")
@@ -250,13 +260,16 @@ pub async fn show(
     )?;
     let yours = v.as_ref().is_some_and(|u| p.user == Some(u.id));
     let organiser = role(&db, p.group, v.as_ref())?.as_deref() == Some("organiser");
-    if p.status == "approved" && !yours && !organiser {
+    let mates = team::list(&db, p.id, v.as_ref())?;
+    let mate = mates.iter().any(|m| m["you"] == true);
+    if p.status == "approved" && !yours && !mate && !organiser {
         // A corrected amount is between the member and the organisers.
         out["claimed"] = Value::Null;
         out["review_note"] = json!("");
     }
     out["yours"] = json!(yours);
     out["organiser"] = json!(organiser);
+    out["team"] = mates.into();
     out["ref"] = json!(record::reference(&p.code));
     Ok(Json(out))
 }
@@ -291,9 +304,11 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
         .db()
         .prepare(
             "SELECT p.code, p.status, p.amount, d.unit, p.done_on, d.title, g.name, p.review_note, p.has_photo, d.id,
-               p.person_name, p.claimed
+               coalesce(t.name, p.person_name), p.claimed, t.id IS NULL, p.person_name,
+               1 + (SELECT count(*) FROM team WHERE proof_id = p.id)
              FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN groups g ON g.id = d.group_id
-             WHERE p.user_id = ? ORDER BY p.sent_at DESC, p.id DESC",
+             LEFT JOIN team t ON t.proof_id = p.id AND t.user_id = ?1
+             WHERE p.user_id = ?1 OR t.id IS NOT NULL ORDER BY p.sent_at DESC, p.id DESC",
         )?
         .query_map([u.id], |r| {
             Ok(json!({
@@ -301,7 +316,8 @@ pub async fn mine(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
                 "unit": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?, "drive": r.get::<_, String>(5)?,
                 "group": r.get::<_, String>(6)?, "review_note": r.get::<_, String>(7)?,
                 "has_photo": r.get::<_, bool>(8)?, "drive_id": r.get::<_, i64>(9)?, "name": r.get::<_, Option<String>>(10)?,
-                "claimed": r.get::<_, Option<f64>>(11)?,
+                "claimed": r.get::<_, Option<f64>>(11)?, "sender": r.get::<_, bool>(12)?,
+                "sent_by": r.get::<_, Option<String>>(13)?, "people": r.get::<_, i64>(14)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -382,12 +398,15 @@ pub async fn queue(State(app): State<Arc<App>>, u: User) -> Res<Json<Value>> {
                 }));
             }
         }
+        let mates = team::list(&db, id, Some(&u))?;
+        let yours = r.get::<_, Option<i64>>(14)? == Some(u.id) || mates.iter().any(|m| m["you"] == true);
         out.push(json!({
             "code": r.get::<_, String>(1)?, "name": r.get::<_, Option<String>>(2)?, "amount": r.get::<_, f64>(3)?,
             "unit": r.get::<_, String>(4)?, "note": r.get::<_, String>(5)?, "done_on": done, "taken_on": taken,
             "sent_at": r.get::<_, String>(8)?, "drive": r.get::<_, String>(9)?, "group": r.get::<_, String>(10)?,
             "drive_id": r.get::<_, i64>(15)?, "has_before": before.is_some(),
-            "yours": r.get::<_, Option<i64>>(14)? == Some(u.id), "look_at": notes,
+            "yours": yours, "look_at": notes,
+            "team": mates.iter().map(|m| &m["name"]).collect::<Vec<_>>(),
         }));
     }
     Ok(Json(out.into()))
@@ -415,7 +434,7 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
     if role(&tx, p.group, Some(u))?.as_deref() != Some("organiser") {
         return Err(missing("Proof"));
     }
-    if p.user == Some(u.id) && verdict != "revoke" {
+    if verdict != "revoke" && (p.user == Some(u.id) || team::has(&tx, p.id, u.id)?) {
         return Err(denied("You can't check your own proof. Ask another organiser."));
     }
     let (from, to) = match verdict {
@@ -464,6 +483,10 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
             facts["before"] = json!(sha);
             facts["before_copy"] = json!(copy);
         }
+        let mates = team::hashes(&tx, p.id)?;
+        if !mates.is_empty() {
+            facts["team"] = json!(mates);
+        }
         record::append(&tx, "approve", &p.code, facts)?;
     } else if verdict == "revoke" {
         record::append(&tx, "revoke", &p.code, json!({}))?;
@@ -472,14 +495,17 @@ pub fn decide(app: &App, u: &User, code: &str, verdict: &str, q: Verdict) -> Res
     Ok(())
 }
 
-/// Emails the person who sent a proof what was decided, if they asked for that.
-fn tell_owner(app: &App, code: &str) -> Res<()> {
+/// Emails everyone on a proof what was decided, if they asked for that.
+fn tell_team(app: &App, code: &str) -> Res<()> {
     let found = app
         .db()
-        .query_row(
-            "SELECT u.email, p.status, p.amount, d.unit, d.title, p.review_note, p.code, d.id, p.claimed
-             FROM proofs p JOIN drives d ON d.id = p.drive_id JOIN users u ON u.id = p.user_id
+        .prepare(
+            "SELECT u.email, p.status, p.amount, d.unit, d.title, p.review_note, p.code, d.id, p.claimed, u.id = p.user_id
+             FROM proofs p JOIN drives d ON d.id = p.drive_id
+             JOIN users u ON u.id = p.user_id OR u.id IN (SELECT user_id FROM team WHERE proof_id = p.id)
              WHERE p.code = ? AND u.notify = 1",
+        )?
+        .query_map(
             [tidy_code(code)],
             |r| {
                 let what = format!(
@@ -496,38 +522,43 @@ fn tell_owner(app: &App, code: &str) -> Res<()> {
                     r.get::<_, String>(6)?,
                     r.get::<_, i64>(7)?,
                     r.get::<_, Option<f64>>(8)?,
+                    r.get::<_, Option<bool>>(9)? == Some(true),
                 ))
             },
-        )
-        .optional()?;
-    let Some((to, status, what, why, code, drive, claimed)) = found else {
-        return Ok(());
-    };
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
     let url = &app.set.url;
-    let changed = claimed
-        .map(|c| format!("You sent {c}. The organiser changed the amount and wrote: {why}\n\n"))
-        .unwrap_or_default();
-    let (subject, text) = match status.as_str() {
-        "approved" => (
-            "Your proof is approved",
-            format!(
-                "An organiser approved your proof: {what}.\n\n{changed}See it, share it or print the certificate:\n{url}/p/{code}\n"
+    for (to, status, what, why, code, drive, claimed, sender) in found {
+        let changed = claimed
+            .map(|c| format!("You sent {c}. The organiser changed the amount and wrote: {why}\n\n"))
+            .unwrap_or_default();
+        let (subject, text) = match status.as_str() {
+            "approved" => (
+                "Your proof is approved",
+                format!(
+                    "An organiser approved your proof: {what}.\n\n{changed}See it, share it or print the certificate:\n{url}/p/{code}\n"
+                ),
             ),
-        ),
-        "rejected" => (
-            "Your proof needs another look",
-            format!(
-                "An organiser didn't approve your proof: {what}.\n\nTheir reason: {why}\n\nSend a new photo:\n{url}/d/{drive}/send\n"
+            "rejected" => (
+                "Your proof needs another look",
+                format!(
+                    "An organiser didn't approve your proof: {what}.\n\nTheir reason: {why}\n\n{}\n",
+                    if sender {
+                        format!("Send it again:\n{url}/d/{drive}/send?again={code}")
+                    } else {
+                        format!("{url}/p/{code}")
+                    }
+                ),
             ),
-        ),
-        _ => (
-            "An approval was withdrawn",
-            format!(
-                "An organiser withdrew the approval of your proof: {what}.\n\nTheir reason: {why}\n\n{url}/p/{code}\n"
+            _ => (
+                "An approval was withdrawn",
+                format!(
+                    "An organiser withdrew the approval of your proof: {what}.\n\nTheir reason: {why}\n\n{url}/p/{code}\n"
+                ),
             ),
-        ),
-    };
-    app.post(to, subject, text + &goodbye(url));
+        };
+        app.post(to, subject, text + &goodbye(url));
+    }
     Ok(())
 }
 
@@ -568,7 +599,7 @@ pub async fn verdict(
         return Err(missing("Page"));
     }
     decide(&app, &u, &code, &verdict, q)?;
-    tell_owner(&app, &code)?;
+    tell_team(&app, &code)?;
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { day, num, useLoad, type MyProof } from '../api'
+import { day, num, others, useLoad, type MyProof } from '../api'
 import { useMe } from '../me'
 import { Outbox } from '../Offline'
 import { Changed, Failed, Thumb, Title, Wait } from '../ui'
@@ -134,13 +134,15 @@ function Mine() {
                 <div className="min-w-0 pt-1">
                   <Link to={`/p/${p.code}`} className="link text-lg">{num(p.amount)} {p.unit}</Link>
                   <p className="leading-snug">{p.drive}, {day(p.done_on)}</p>
+                  {!p.sender && <p className="leading-snug">{p.sent_by ? `Sent by ${p.sent_by}` : 'Sent by someone on your team'}</p>}
+                  {p.sender && p.people > 1 && <p className="leading-snug">With {others(p.people - 1)}</p>}
                   <p className={`mt-1 font-bold ${p.status === 'approved' ? 'text-leaf-2' : p.status === 'pending' ? 'text-soft' : 'text-stop'}`}>{says[p.status]}</p>
                   {p.status === 'approved' ? (
                     p.claimed !== null && <p className="leading-snug"><Changed claimed={p.claimed} amount={p.amount} note={p.review_note} /></p>
                   ) : (
                     p.review_note && <p className="leading-snug">“{p.review_note}”</p>
                   )}
-                  {p.status === 'rejected' && <Link className="link" to={`/d/${p.drive_id}/send`}>Send a new photo</Link>}
+                  {p.status === 'rejected' && p.sender && <Link className="link" to={`/d/${p.drive_id}/send?again=${p.code}`}>Send it again</Link>}
                 </div>
               </li>
             ))}

@@ -70,3 +70,16 @@ test('proof the server refuses stays, with the reason', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete' }).click()
   await expect(page.getByRole('heading', { name: 'still on this device' })).toBeHidden()
 })
+
+test('the page kept for offline use is not one proof in particular', async ({ page, request }) => {
+  await signIn(page, 'member')
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await page.reload()
+  const wall = (await (await request.get('/api/groups/kelab-alam-hijau')).json()).wall
+  await page.goto(`/p/${wall[0].code}`)
+  await page.goto('/d/1')
+  await page.waitForLoadState('networkidle')
+  const kept = await page.evaluate(async () => (await (await caches.match('/'))!.text()))
+  expect(kept).toContain('id="root"')
+  expect(kept).not.toContain('og:title')
+})

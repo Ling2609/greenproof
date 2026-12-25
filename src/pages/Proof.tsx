@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, day, message, num, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
+import { api, day, list, message, num, others, photo, spaced, useLoad, type Proof, type RecordPart } from '../api'
 import { canCheck, checkProof, sha256, type Facts, type Line } from '../check'
-import { Area, Changed, Confirm, Failed, Flag, Form, Qr, Tag, Title, Wait } from '../ui'
+import { Area, Changed, Confirm, CopyLink, Failed, Flag, Form, Qr, Tag, Title, Wait } from '../ui'
 
 export default function ProofPage() {
   const { code = '' } = useParams()
@@ -16,28 +16,38 @@ export default function ProofPage() {
 function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
   const listed = p.status === 'approved' || p.status === 'revoked'
   const what = `${num(p.amount)} ${p.unit}`
+  const mate = p.team.find((t) => t.you)
+  const names = p.team.flatMap((t) => t.name ?? [])
+  const unnamed = p.team.length - names.length
+  if (unnamed) names.push(others(unnamed))
   const { result, problem } = useCheck(p, listed)
   return (
     <div className="page space-y-8">
       <Title>{`${what}${p.name ? ` by ${p.name}` : ''}`}</Title>
+      {p.status === 'pending' && mate && (
+        <div className="rounded-lg bg-tag px-5 pt-4 pb-3" role="status">
+          <h2>Your name is on it. Now an organiser checks it.</h2>
+          <p>Only the people on it and the organisers of {p.group.name} can see this page until then.</p>
+        </div>
+      )}
       {p.status === 'pending' && p.yours && (
         <div className="rounded-lg bg-tag px-5 pt-4 pb-3" role="status">
           <h2>Sent. Now an organiser checks it.</h2>
-          <p>Only you and the organisers of {p.group.name} can see this page until then, so wait before sharing the link.</p>
+          <p>Only {p.team.length ? 'the people on it' : 'you'} and the organisers of {p.group.name} can see this page until then, so wait before sharing this page.</p>
         </div>
       )}
-      {p.status === 'pending' && !p.yours && <p className="rounded-lg bg-tag px-5 pt-4 pb-3">This is waiting to be checked. <Link className="link" to="/review">Go to Review</Link></p>}
+      {p.status === 'pending' && !p.yours && !mate && <p className="rounded-lg bg-tag px-5 pt-4 pb-3">This is waiting to be checked. <Link className="link" to="/review">Go to Review</Link></p>}
       {p.status === 'approved' && p.claimed !== null && (
         <p className="no-print rounded-lg bg-tag-2 px-5 pt-4 pb-3">
-          {p.yours ? <Changed claimed={p.claimed} amount={p.amount} note={p.review_note} /> : <>The member sent {num(p.claimed)}. It was changed to {num(p.amount)}: “{p.review_note}”</>}
-          <span className="block text-sm">Only you and this group's organisers can see this note.</span>
+          {p.yours || mate ? <Changed claimed={p.claimed} amount={p.amount} note={p.review_note} /> : <>The member sent {num(p.claimed)}. It was changed to {num(p.amount)}: “{p.review_note}”</>}
+          <span className="block text-sm">Only {p.team.length ? 'the people on this proof' : 'the person who sent it'} and this group's organisers can see this note.</span>
         </p>
       )}
       {p.status === 'rejected' && (
         <div className="rounded-lg bg-stop-bg px-5 pt-4 pb-3 text-stop">
           <h2>Not approved</h2>
           <p>“{p.review_note}”</p>
-          {p.yours && <Link className="link" to={`/d/${p.drive.id}/send`}>Send a new photo</Link>}
+          {p.yours && <Link className="link" to={`/d/${p.drive.id}/send?again=${p.code}`}>Send it again</Link>}
         </div>
       )}
       {p.status === 'revoked' && (
@@ -69,6 +79,7 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
           <div className="space-y-5 pl-6">
             <div>
               {p.name && <p className="text-2xl leading-tight font-extrabold">{p.name}</p>}
+              {names.length > 0 && <p className="mt-1 leading-snug font-bold">{p.name ? 'with ' : 'Done by '}{list(names)}</p>}
               <p>{day(p.done_on)}</p>
             </div>
             <div>
@@ -90,8 +101,39 @@ function Shown({ p, again }: { p: Proof; again: () => Promise<void> }) {
       </article>
 
       {listed && <Checks p={p} result={result} problem={problem} />}
+      {p.status === 'pending' && (p.yours || (p.organiser && !mate)) && <Team p={p} again={again} />}
       <Actions p={p} again={again} listed={listed} />
     </div>
+  )
+}
+
+/** Until it's checked, the sender passes the link on and can take off someone who wasn't there. */
+function Team({ p, again }: { p: Proof; again: () => Promise<void> }) {
+  if (!p.yours && !p.team.length) return null
+  return (
+    <section className="sheet space-y-4">
+      <h2>{p.yours ? 'Did you do this together?' : 'Who was there'}</h2>
+      {p.yours && (
+        <>
+          <p className="max-w-2xl">Send this link to the others, or let them scan the code. Each of them adds their own name, and the proof goes on their page too. The amount still counts once. Do this before an organiser checks it.</p>
+          <div className="flex flex-wrap items-center gap-5">
+            <Qr label="QR code for your team" text={`${location.origin}/p/${p.code}/team`} />
+            <div className="min-w-0 grow"><CopyLink label="Link for your team" url={`${location.origin}/p/${p.code}/team`} /></div>
+          </div>
+        </>
+      )}
+      <ul className="divide-y-2 divide-line empty:hidden">
+        {p.team.map((t) => (
+          <li key={t.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+            <strong>{t.name}</strong>
+            <Confirm label={`Take ${t.name} off`} question={`${t.name} won't get a certificate for this proof.`} yes="Take off" run={async () => {
+              await api(`/proofs/${p.code}/team/${t.id}`, 'DELETE')
+              await again()
+            }} />
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -157,6 +199,7 @@ function Actions({ p, again, listed }: { p: Proof; again: () => Promise<void>; l
   const go = useNavigate()
   const [revoking, setRevoking] = useState(false)
   const [copied, setCopied] = useState(false)
+  const mate = p.team.find((t) => t.you)
   const canRevoke = p.organiser && p.status === 'approved'
   return (
     <section className="no-print flex flex-wrap items-start gap-3 border-t-2 border-line pt-6 empty:hidden">
@@ -165,6 +208,18 @@ function Actions({ p, again, listed }: { p: Proof; again: () => Promise<void>; l
           <button className="btn" onClick={() => navigator.clipboard?.writeText(`${location.origin}/p/${p.code}`).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy link'}</button>
           <button className="btn-quiet" onClick={() => print()}>Print certificate</button>
         </>
+      )}
+      {mate && (
+        <Confirm
+          look="btn-stop"
+          label="Take my name off"
+          question={listed ? "This page will show one person fewer by name, and it leaves your list. This can't be undone." : 'You can add it again with the same link until an organiser checks it.'}
+          yes="Take it off"
+          run={async () => {
+            await api(`/proofs/${p.code}/team/${mate.id}`, 'DELETE')
+            go('/')
+          }}
+        />
       )}
       {p.yours && p.has_photo && (
         <>

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { signIn } from './helpers'
+import { PASSWORD, signIn } from './helpers'
 
 const PHOTO = 'server/demo/seedlings.jpg'
 
@@ -304,7 +304,7 @@ test('a finished drive can be run again', async ({ page }) => {
 test('a long review list can be narrowed to one drive', async ({ page }) => {
   const w = (n: number, drive_id: number, drive: string) => ({
     code: `CODE${n}`, name: `Person ${n}`, amount: n, unit: 'trees', note: '', done_on: '2026-01-05', taken_on: null,
-    drive, drive_id, group: 'G', has_before: false, yours: false, look_at: [],
+    drive, drive_id, group: 'G', has_before: false, yours: false, team: [], look_at: [],
   })
   await page.route('**/api/review', (r) => r.fulfill({ json: [w(1, 1, 'Trees'), w(2, 2, 'River'), w(3, 1, 'Trees')] }))
   await signIn(page, 'organiser')
@@ -313,4 +313,69 @@ test('a long review list can be narrowed to one drive', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Person 1', 'Person 3'])
   await page.getByLabel('Drive').selectOption('All drives (3)')
   await expect(page.getByRole('heading', { level: 2 })).toHaveCount(3)
+})
+
+test('people who worked together share one proof', async ({ page, browser, request }) => {
+  await signIn(page, 'member')
+  await page.goto('/d/2/send')
+  await page.getByLabel('How many kg of litter?').fill('9')
+  await page.getByLabel('Photo', { exact: true }).setInputFiles({
+    name: 'x.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([readFileSync(PHOTO), Buffer.from('team')]),
+  })
+  await page.getByRole('button', { name: 'Send proof' }).click()
+  const link = await page.getByLabel('Link for your team').inputValue()
+  const proof = page.url()
+
+  // A teammate signs in from the link and adds their own name.
+  const priya = await (await browser.newContext()).newPage()
+  await priya.goto(link)
+  await priya.getByLabel('Email').fill('priya@example.com')
+  await priya.getByLabel('Password').fill(PASSWORD)
+  await priya.getByRole('button', { name: 'Sign in' }).click()
+  await priya.getByRole('button', { name: 'I was there, add my name' }).click()
+  await expect(priya.getByRole('heading', { name: 'Your name is on it. Now an organiser checks it.' })).toBeVisible()
+  await priya.goto('/')
+  await expect(priya.getByText('Sent by Tan Wei Jie')).toBeVisible()
+
+  // The organiser rejects it once. Sending it again keeps what was typed, and the team.
+  const organiser = await (await browser.newContext()).newPage()
+  await signIn(organiser, 'organiser')
+  await organiser.goto('/review')
+  const card = organiser.getByRole('listitem').filter({ hasText: 'with Priya Nair' })
+  await card.getByRole('button', { name: 'Reject…' }).click()
+  await card.getByLabel('What should Tan Wei Jie fix?').fill('Too dark')
+  await card.getByRole('button', { name: 'Reject' }).click()
+  await page.goto(proof)
+  await page.getByRole('link', { name: 'Send it again' }).click()
+  await expect(page.getByText('The organiser wrote: “Too dark”')).toBeVisible()
+  await expect(page.getByLabel('How many kg of litter?')).toHaveValue('9')
+  await page.getByLabel('Photo', { exact: true }).setInputFiles({
+    name: 'x.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([readFileSync(PHOTO), Buffer.from('brighter')]),
+  })
+  await page.getByRole('button', { name: 'Send proof' }).click()
+  await expect(page.getByRole('button', { name: 'Take Priya Nair off' })).toBeVisible()
+  await organiser.reload()
+  await card.getByRole('button', { name: 'Approve' }).click()
+  await expect(organiser.getByText("Approved Tan Wei Jie's proof.")).toBeVisible()
+
+  // The approved page names both, and the record agrees.
+  await page.reload()
+  await expect(page.getByText('with Priya Nair')).toBeVisible()
+  await expect(page.getByText('The team matches the record.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'This proof checks out' })).toBeVisible()
+
+  // A chat app reads the title and photo straight from the page.
+  const html = await (await request.get(page.url())).text()
+  expect(html).toContain('content="9 kg of litter by Tan Wei Jie and 1 other"')
+  const photo = /og:image" content="([^"]+)"/.exec(html)![1]
+  expect((await request.get(photo)).headers()['content-type']).toBe('image/jpeg')
+
+  await page.route('**/api/proofs/*', async (r) => {
+    const res = await r.fetch()
+    const p = await res.json()
+    p.team[0].name = 'Someone Else'
+    await r.fulfill({ json: p })
+  })
+  await page.reload()
+  await expect(page.getByText('The team is different from the record.')).toBeVisible()
 })

@@ -72,7 +72,7 @@ export type Drive = {
   proofs: number
   people: number
 }
-export type WallItem = { code: string; name: string | null; amount: number; unit: string; done_on: string; drive: string }
+export type WallItem = { code: string; name: string | null; amount: number; unit: string; done_on: string; drive: string; others: number }
 export type Member = { id: number; name: string; email: string; role: Role; you: boolean }
 export type Group = {
   slug: string
@@ -99,7 +99,12 @@ export type MyProof = {
   /** What the member sent, if the organiser approved a different amount. */
   claimed: number | null
   has_photo: boolean
+  /** Your own name as it is on this proof. */
   name: string | null
+  /** False if someone else sent it and you were part of the team. */
+  sender: boolean
+  sent_by: string | null
+  people: number
 }
 export type LookAt =
   | { kind: 'date'; taken_on: string }
@@ -118,6 +123,7 @@ export type Waiting = {
   group: string
   has_before: boolean
   yours: boolean
+  team: (string | null)[]
   look_at: LookAt[]
 }
 export type Proof = {
@@ -145,6 +151,8 @@ export type Proof = {
   is_public: boolean
   yours: boolean
   organiser: boolean
+  /** People besides the sender. One who took their name off has none. */
+  team: { id: number; name: string | null; salt: string | null; you: boolean }[]
   ref: string
 }
 export type Entry = { seq: number; prev: string; body: string; hash: string }
@@ -163,5 +171,7 @@ export const today = (plus = 0) => {
   d.setDate(d.getDate() + plus)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+export const others = (n: number) => (n === 1 ? '1 other' : `${n} others`)
+export const list = (names: string[]) => new Intl.ListFormat('en-GB').format(names)
 export const spaced = (code: string) => code.replace(/(.{4})(?=.)/g, '$1-')
 export const photo = (code: string, size: 'full' | 'thumb' | 'before') => `/api/proofs/${code}/photo/${size}`

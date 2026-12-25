@@ -1014,7 +1014,7 @@ async fn old_databases_are_upgraded() {
     let c = greenproof::db::open(&path).unwrap();
     c.execute_batch(
         "INSERT INTO users (name, email, password, created_at) VALUES ('Wei', 'w@example.com', 'x', 'y');
-         ALTER TABLE proofs DROP COLUMN claimed; ALTER TABLE proofs DROP COLUMN before_sha; ALTER TABLE proofs DROP COLUMN before_copy; ALTER TABLE proofs DROP COLUMN before_look; DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
+         DROP TABLE team; ALTER TABLE proofs DROP COLUMN claimed; ALTER TABLE proofs DROP COLUMN before_sha; ALTER TABLE proofs DROP COLUMN before_copy; ALTER TABLE proofs DROP COLUMN before_look; DROP TABLE confirms; ALTER TABLE users DROP COLUMN notify; PRAGMA user_version = 1;",
     )
     .unwrap();
     drop(c);
@@ -1142,4 +1142,215 @@ async fn a_whole_club_can_sign_up_from_one_network() {
     for n in 0..60 {
         s.account(&format!("person{n}")).await;
     }
+}
+
+#[tokio::test]
+async fn a_team_shares_one_proof() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let g = s.get(&org, "/groups/kelab-hijau").await.ok();
+    let join = format!("/join/{}", g["join_code"].as_str().unwrap());
+    let (priya, hafiz) = (s.account("Priya").await, s.account("Hafiz").await);
+    let code = s.sent(&mem, d, &jpg(1)).await;
+    let (page, team) = (format!("/proofs/{code}"), format!("/proofs/{code}/team"));
+
+    // Only members of the group can add themselves, and only themselves.
+    s.post("", &team, json!({})).await.fails(401, "Sign in");
+    s.post(&priya, &team, json!({}))
+        .await
+        .fails(403, "Join Kelab Hijau");
+    s.get(&priya, &page).await.fails(404, "not found");
+    for who in [&priya, &hafiz] {
+        s.post(who, &join, json!({})).await.ok();
+        assert_eq!(s.get(who, &team).await.ok()["on_it"], false);
+        s.post(who, &team, json!({})).await.ok();
+        s.post(who, &team, json!({})).await.ok();
+    }
+    s.post(&mem, &team, json!({})).await.fails(400, "already on it");
+    let ids = |p: &Value| -> Vec<i64> {
+        let list = p["team"].as_array().unwrap();
+        list.iter().map(|t| t["id"].as_i64().unwrap()).collect()
+    };
+    let p = s.get(&priya, &page).await.ok();
+    assert_eq!(p["team"].as_array().unwrap().len(), 2, "adding twice counts once");
+    let (first, second) = (ids(&p)[0], ids(&p)[1]);
+
+    // A teammate can't take off someone else, but the sender can until it's checked.
+    s.call(&priya, "DELETE", &format!("{team}/{second}"), Value::Null)
+        .await
+        .fails(404, "not found");
+    s.call(&mem, "DELETE", &format!("{team}/{second}"), Value::Null)
+        .await
+        .ok();
+    s.post(&hafiz, &team, json!({})).await.ok();
+
+    // An organiser who was there can't approve it.
+    let g = s.get(&org, "/groups/kelab-hijau").await.ok();
+    let priya_id = g["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "Priya")
+        .unwrap()["id"]
+        .clone();
+    s.call(
+        &org,
+        "PATCH",
+        &format!("/groups/kelab-hijau/members/{priya_id}"),
+        json!({"role": "organiser"}),
+    )
+    .await
+    .ok();
+    s.post(&priya, &format!("{page}/approve"), json!({}))
+        .await
+        .fails(403, "your own proof");
+    assert_eq!(s.get(&priya, "/review").await.ok()[0]["yours"], true);
+    assert_eq!(s.get(&priya, "/me").await.ok()["groups"][0]["waiting"], 0);
+    let q = s.get(&org, "/review").await.ok();
+    assert_eq!(
+        (&q[0]["yours"], &q[0]["team"]),
+        (&json!(false), &json!(["Priya", "Hafiz"]))
+    );
+    s.post(&org, &format!("{page}/approve"), json!({})).await.ok();
+    s.post(&org, &team, json!({}))
+        .await
+        .fails(409, "already been checked");
+
+    // The record has a hash for each of them, that the page can be checked against.
+    let p = s.get("", &page).await.ok();
+    let r = s.get("", &format!("{page}/record")).await.ok();
+    let facts: Value = serde_json::from_str(r["about"][0]["body"].as_str().unwrap()).unwrap();
+    for i in 0..2 {
+        let t = &p["team"][i];
+        let hash = record::person(t["salt"].as_str().unwrap(), t["name"].as_str().unwrap());
+        assert_eq!(facts["team"][i], json!(hash));
+    }
+    let mine = s.get(&hafiz, "/my/proofs").await.ok();
+    assert_eq!(
+        (
+            &mine[0]["sender"],
+            &mine[0]["sent_by"],
+            &mine[0]["name"],
+            &mine[0]["people"]
+        ),
+        (&json!(false), &json!("Wei"), &json!("Hafiz"), &json!(3))
+    );
+
+    // It counts once, for three people, in equal shares.
+    let drive = s.get(&org, &format!("/drives/{d}")).await.ok();
+    assert_eq!((&drive["total"], &drive["people"]), (&json!(5.0), &json!(3)));
+    let shares = drive["by_person"].as_array().unwrap();
+    assert_eq!(shares.len(), 3);
+    assert!(
+        shares
+            .iter()
+            .all(|x| (x["amount"].as_f64().unwrap() - 5.0 / 3.0).abs() < 1e-9)
+    );
+    let csv = s.get(&org, "/groups/kelab-hijau/export.csv").await.bytes;
+    assert!(String::from_utf8(csv).unwrap().contains("\"Priya; Hafiz\""));
+
+    // Now only they can take their own name off. The place stays, to match the record.
+    s.call(&mem, "DELETE", &format!("{team}/{first}"), Value::Null)
+        .await
+        .fails(409, "Only they");
+    s.call(&priya, "DELETE", &format!("{team}/{first}"), Value::Null)
+        .await
+        .ok();
+    s.post(&hafiz, "/me/delete", json!({"password": PW})).await.ok();
+    let p = s.get("", &page).await.ok();
+    assert_eq!(p["team"].as_array().unwrap().len(), 2);
+    assert!(
+        p["team"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"].is_null() && t["salt"].is_null())
+    );
+    assert_eq!(s.get(&priya, "/my/proofs").await.ok(), json!([]));
+}
+
+#[tokio::test]
+async fn sending_again_keeps_the_team() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let g = s.get(&org, "/groups/kelab-hijau").await.ok();
+    let priya = s.account("Priya").await;
+    s.post(
+        &priya,
+        &format!("/join/{}", g["join_code"].as_str().unwrap()),
+        json!({}),
+    )
+    .await
+    .ok();
+    let old = s.sent(&mem, d, &jpg(1)).await;
+    s.post(&priya, &format!("/proofs/{old}/team"), json!({}))
+        .await
+        .ok();
+    s.post(
+        &org,
+        &format!("/proofs/{old}/reject"),
+        json!({"note": "Too dark"}),
+    )
+    .await
+    .ok();
+
+    let team = |p: Value| p["team"].as_array().unwrap().len();
+    let new = s.send(&mem, d, &[("again", &old)], &jpg(2)).await.ok();
+    let new = new["code"].as_str().unwrap();
+    assert_eq!(team(s.get(&mem, &format!("/proofs/{new}")).await.ok()), 1);
+    // Someone else's proof is no source of names.
+    let other = s.send(&org, d, &[("again", &old)], &jpg(3)).await.ok();
+    assert_eq!(
+        team(
+            s.get(&org, &format!("/proofs/{}", other["code"].as_str().unwrap()))
+                .await
+                .ok()
+        ),
+        0
+    );
+}
+
+#[tokio::test]
+async fn shared_links_have_a_preview() {
+    let s = Site::new();
+    let (org, mem, d) = s.club().await;
+    let code = s.sent(&mem, d, &jpg(1)).await;
+    let html = |path: &str| greenproof::preview::tags(&s.app, path).unwrap_or_default();
+    // Waiting proof gives nothing away, and neither does a wrong link.
+    for path in [
+        format!("p/{code}"),
+        format!("p/{code}/team"),
+        "p/nothing".into(),
+        "d/x".into(),
+        String::new(),
+    ] {
+        assert!(!html(&path).contains("og:title"), "{path}");
+    }
+    s.post(&org, &format!("/proofs/{code}/approve"), json!({}))
+        .await
+        .ok();
+    let page = html(&format!("p/{code}"));
+    assert!(page.contains(r#"og:title" content="5 trees by Wei""#), "{page}");
+    assert!(page.contains(&format!("http://green.example/api/proofs/{code}/photo/thumb")));
+    assert!(html(&format!("d/{d}")).contains("5 trees so far, with Kelab Hijau"));
+
+    s.call(
+        &org,
+        "PATCH",
+        "/groups/kelab-hijau",
+        json!({"name": "\"><script>x</script>", "about": ""}),
+    )
+    .await
+    .ok();
+    let page = html("g/kelab-hijau");
+    assert!(
+        page.contains("&quot;&gt;&lt;script&gt;") && !page.contains("<script>x"),
+        "{page}"
+    );
+
+    s.call(&mem, "DELETE", &format!("/proofs/{code}"), Value::Null)
+        .await
+        .ok();
+    let page = html(&format!("p/{code}"));
+    assert!(!page.contains("Wei") && !page.contains("og:image"));
 }

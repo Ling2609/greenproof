@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { encode } from 'uqr'
-import { ApiError, message, num, photo, type WallItem } from './api'
+import { ApiError, message, num, others, photo, type WallItem } from './api'
 import { useMe } from './me'
 
 export function Title({ children }: { children: string }) {
@@ -149,6 +149,21 @@ export const Tag = ({ children }: { children: string }) => (
   <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-tag px-3 pt-1.5 pb-1 font-bold text-ink">{children}</span>
 )
 
+/** A link to pass on, with a button that copies it. */
+export function CopyLink({ label, url }: { label: string; url: string }) {
+  const [copied, setCopied] = useState(false)
+  const id = useId()
+  return (
+    <div>
+      <label htmlFor={id} className="font-bold">{label}</label>
+      <div className="mt-1 flex gap-2">
+        <input id={id} readOnly className="field min-w-0" value={url} onFocus={(e) => e.target.select()} />
+        <button type="button" className="btn shrink-0" onClick={() => navigator.clipboard?.writeText(url).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy'}</button>
+      </div>
+    </div>
+  )
+}
+
 /** Says that something worked, and stays on screen however far down the page someone is. */
 export const Said = ({ children }: { children: string }) => (
   <p role="status" className="sticky top-3 z-10 rounded-md bg-leaf px-4 pt-3 pb-2.5 font-bold text-white shadow-lg empty:hidden">{children}</p>
@@ -169,7 +184,7 @@ export function Wall({ items, showDrive }: { items: WallItem[]; showDrive?: bool
               <Thumb code={w.code} className="aspect-4/3 w-full" />
               <span className="absolute bottom-3 left-0"><Flag>{num(w.amount)} {w.unit}</Flag></span>
             </div>
-            <p className="mt-2 leading-snug font-bold group-hover:underline">{w.name}</p>
+            <p className="mt-2 leading-snug font-bold group-hover:underline">{w.name}{w.others > 0 && ` and ${others(w.others)}`}</p>
             {showDrive && <p className="text-sm leading-snug text-soft">{w.drive}</p>}
           </Link>
         </li>

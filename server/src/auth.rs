@@ -252,7 +252,8 @@ pub async fn me(State(app): State<Arc<App>>, Visitor(v): Visitor) -> Res<Json<Va
         .prepare(
             "SELECT g.slug, g.name, m.role,
                (SELECT count(*) FROM proofs p JOIN drives d ON d.id = p.drive_id
-                 WHERE d.group_id = g.id AND p.status = 'pending' AND p.user_id IS NOT m.user_id)
+                 WHERE d.group_id = g.id AND p.status = 'pending' AND p.user_id IS NOT m.user_id
+                   AND NOT EXISTS (SELECT 1 FROM team t WHERE t.proof_id = p.id AND t.user_id = m.user_id))
              FROM members m JOIN groups g ON g.id = m.group_id WHERE m.user_id = ? ORDER BY g.name",
         )?
         .query_map([u.id], |r| {
@@ -349,6 +350,7 @@ pub async fn delete_me(State(app): State<Arc<App>>, u: User, Json(q): Json<Leave
             [u.id],
         )?;
         forget(&tx, "user_id = ?", u.id)?;
+        crate::team::forget(&tx, u.id)?;
         tx.execute("DELETE FROM users WHERE id = ?", [u.id])?;
         tx.commit()?;
         codes

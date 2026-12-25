@@ -120,6 +120,7 @@ fn build(app: &App) -> Result<(), crate::error::Fail> {
             note: note.into(),
             done_on: day(ago),
             is_public: public,
+            again: None,
         };
         let before = (img == RIVER).then(|| photo::read(RIVER_BEFORE)).transpose()?;
         save(app, u, d, claim, photo::read(img)?, before)
@@ -168,6 +169,12 @@ fn build(app: &App) -> Result<(), crate::error::Fail> {
         ),
     ] {
         let c = send(u, d, n, note, ago, public, img)?;
+        if img == SEEDLINGS {
+            app.db().execute(
+                "INSERT INTO team (proof_id, user_id, name, salt) SELECT id, ?, ?, ? FROM proofs WHERE code = ?",
+                params![hafiz.id, hafiz.name, crate::util::token(), c],
+            )?;
+        }
         decide(app, &nadia, &c, "approve", yes())?;
     }
     let c = send(&wei, river, 90.0, "Six bags.", 6, false, BAGS)?;

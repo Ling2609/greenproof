@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, day, photo, useLoad, type LookAt, type Waiting } from '../api'
+import { api, day, list, others, photo, useLoad, type LookAt, type Waiting } from '../api'
 import { useMe } from '../me'
 import { Area, Failed, Form, Input, Said, Tag, Title, Wait } from '../ui'
 
@@ -25,7 +25,7 @@ export default function Review() {
       <h1>{list.length === 0 ? 'Nothing to review' : list.length === 1 ? '1 proof to review' : `${list.length} proofs to review`}</h1>
       <Said>{said}</Said>
       {list.length === 0 && <p>New proof shows up here as soon as someone sends it.</p>}
-      {own > 0 && <p>{own === 1 ? 'One proof you sent yourself is' : `${own} proofs you sent yourself are`} waiting for another organiser.</p>}
+      {own > 0 && <p>{own === 1 ? 'One proof with your own name on it is' : `${own} proofs with your own name on them are`} waiting for another organiser.</p>}
       {drives.size > 1 && (
         <label className="block max-w-md font-bold">
           Drive
@@ -55,6 +55,7 @@ function Card({ w, done }: { w: Waiting; done: (s: string) => Promise<void> }) {
       <div className="space-y-4 p-5 sm:p-7">
         <div>
           <h2>{w.name}</h2>
+          {w.team.length > 0 && <p className="leading-snug font-bold">with {list(w.team.map((n) => n ?? others(1)))}. <Link className="link font-normal" to={`/p/${w.code}`}>Someone wasn't there?</Link></p>}
           <p>{w.drive}, on {day(w.done_on)}</p>
           {w.note && <p className="mt-2 whitespace-pre-line">“{w.note}”</p>}
         </div>

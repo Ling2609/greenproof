@@ -22,6 +22,7 @@ export type Facts = {
   before?: string
   before_copy?: string
   person?: string
+  team?: string[]
 }
 export const facts = (e: Entry) => JSON.parse(e.body) as Facts
 
@@ -73,6 +74,12 @@ export async function checkProof(p: Proof, part: RecordPart, photo: ArrayBuffer 
   if (p.name && p.salt) {
     const ok = (await sha256(`${p.salt}:${p.name}`)) === f.person
     lines.push({ ok, text: ok ? 'The name matches the record.' : 'The name is different from the record.' })
+  }
+  const team = f.team ?? []
+  if (team.length || p.team.length) {
+    let ok = team.length === p.team.length
+    for (const [i, t] of p.team.entries()) if (t.name && (await sha256(`${t.salt}:${t.name}`)) !== team[i]) ok = false
+    lines.push({ ok, text: ok ? 'The team matches the record.' : 'The team is different from the record.' })
   }
   if (photo) {
     const ok = (await sha256(photo)) === f.copy

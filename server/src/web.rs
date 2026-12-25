@@ -1,7 +1,7 @@
 use crate::{
     App, auth,
     error::{denied, missing},
-    groups, proofs,
+    groups, preview, proofs, team,
 };
 use axum::{
     Router,
@@ -64,6 +64,8 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/proofs/{code}/record", get(proofs::entries))
         .route("/proofs/{code}/photo/{size}", get(proofs::picture))
+        .route("/proofs/{code}/team", get(team::show).post(team::add_me))
+        .route("/proofs/{code}/team/{id}", delete(team::remove))
         .route("/proofs/{code}/{verdict}", post(proofs::verdict))
         .route("/record", get(proofs::public_record))
         .fallback(|| async { missing("Page") })
@@ -127,7 +129,7 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
 
 /// Serves the built website from inside this program. Unknown paths get the app
 /// itself, which then shows the right page or a "not found".
-async fn site(uri: Uri) -> Response {
+async fn site(State(app): State<Arc<App>>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let kind = match path.rsplit('.').next() {
         Some("js") => "text/javascript",
@@ -162,7 +164,13 @@ async fn site(uri: Uri) -> Response {
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                 (header::CACHE_CONTROL, "no-cache"),
             ],
-            f.data,
+            match preview::tags(&app, path) {
+                Some(tags) => String::from_utf8_lossy(&f.data)
+                    .replacen("</head>", &format!("{tags}</head>"), 1)
+                    .into_bytes()
+                    .into(),
+                None => f.data,
+            },
         )
             .into_response(),
         None => (

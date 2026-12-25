@@ -111,6 +111,18 @@ ALTER TABLE proofs ADD COLUMN before_sha TEXT;
 ALTER TABLE proofs ADD COLUMN before_copy TEXT;
 ALTER TABLE proofs ADD COLUMN before_look TEXT;
 ",
+    "
+-- People who did the work together with whoever sent the proof. Each added themselves.
+CREATE TABLE team (
+  id INTEGER PRIMARY KEY,
+  proof_id INTEGER NOT NULL REFERENCES proofs(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  name TEXT,
+  salt TEXT,
+  UNIQUE (proof_id, user_id)
+);
+CREATE INDEX team_by_user ON team(user_id);
+",
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

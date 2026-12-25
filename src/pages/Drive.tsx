@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type DragEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, day, num, today, unreachable, useLoad, type Drive, type DrivePage as Page } from '../api'
+import { api, day, num, today, unreachable, useLoad, type Drive, type DrivePage as Page, type Proof } from '../api'
 import { useMe } from '../me'
 import { keep } from '../outbox'
 import { Area, Confirm, Failed, Form, Input, Problem, Progress, Qr, Title, Wait, Wall } from '../ui'
@@ -56,7 +56,7 @@ function People({ list, unit }: { list: NonNullable<Page['by_person']>; unit: st
     <section className={printed ? '' : 'no-print'}>
       <h2>Who did how much</h2>
       <div className="no-print mt-1 flex flex-wrap items-center justify-between gap-x-6">
-        <p>Only organisers see this list.</p>
+        <p>Only organisers see this list. A team's amount is shared out equally.</p>
         <label className="flex min-h-11 items-center gap-3">
           <input type="checkbox" className="size-6 shrink-0 accent-leaf" checked={printed} onChange={(e) => setPrinted(e.target.checked)} />
           Include it in the printed report
@@ -204,8 +204,14 @@ export function SendProof() {
   const { data: d, error, again } = useLoad<Page>(`/drives/${id}`)
   const [file, setFile] = useState<File | null>(null)
   const [before, setBefore] = useState<File | null>(null)
+  const old = useSearchParams()[0].get('again')
+  const [was, setWas] = useState<Proof | null>()
+  useEffect(() => {
+    // Without a connection the form just starts empty.
+    if (old) api<Proof>(`/proofs/${encodeURIComponent(old)}`).then(setWas, () => setWas(null))
+  }, [old])
   if (error) return <Failed error={error} again={again} />
-  if (!d) return <Wait />
+  if (!d || (old && was === undefined)) return <Wait />
   if (!d.role)
     return (
       <div className="page-narrow space-y-5">
@@ -231,6 +237,12 @@ export function SendProof() {
       <h1>Send proof</h1>
       <p className="mt-3"><Link className="link" to={`/d/${id}`}>{d.title}</Link></p>
       {d.about && <p className="mt-3 whitespace-pre-line">{d.about}</p>}
+      {was && (
+        <div className="mt-6 rounded-lg bg-tag-2 px-5 pt-4 pb-3">
+          <p>The organiser wrote: “{was.review_note}”</p>
+          <p className="mt-1 text-sm">What you filled in last time is below. Fix what's needed and choose the photo again.{was.team.length > 0 && ' Your team stays on it.'}</p>
+        </div>
+      )}
       <div className="sheet mt-6">
         <Form button="Send proof" busy="Sending…" onSend={async (f) => {
           if (!file) throw new Error('Add a photo first.')
@@ -239,6 +251,7 @@ export function SendProof() {
           body.set('is_public', String(f.get('is_public') === 'on'))
           body.set('photo', file)
           if (before) body.set('before', before)
+          if (was) body.set('again', was.code)
           try {
             const { code } = await api<{ code: string }>(`/drives/${id}/proofs`, 'POST', body)
             go(`/p/${code}`)
@@ -251,14 +264,15 @@ export function SendProof() {
           <PhotoPicker label="Photo" alt="The photo you chose" file={file} onPick={setFile} />
           <PhotoPicker small label="Before photo (optional)" alt="The before photo you chose" file={before} onPick={setBefore} hint="If you took one before you started, add it to show what changed." />
           <div className="grid gap-5 sm:grid-cols-2">
-            <Input label={`How many ${d.unit}?`} name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" max="1000000" required />
-            <Input label="Day you did it" name="done_on" type="date" required min={d.starts_on} max={last} defaultValue={last} />
+            <Input label={`How many ${d.unit}?`} name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" max="1000000" required defaultValue={was?.amount} />
+            <Input label="Day you did it" name="done_on" type="date" required min={d.starts_on} max={last} defaultValue={was?.done_on ?? last} />
           </div>
-          <Area label="Note for the organiser (optional)" name="note" maxLength={500} hint="Anything that helps them check it, like where it was. It also shows on the proof's page." />
+          <Area label="Note for the organiser (optional)" name="note" defaultValue={was?.note} maxLength={500} hint="Anything that helps them check it, like where it was. It also shows on the proof's page." />
           <label className="flex gap-3">
-            <input type="checkbox" name="is_public" className="mt-0.5 size-6 shrink-0 accent-leaf" />
+            <input type="checkbox" name="is_public" defaultChecked={was?.is_public} className="mt-0.5 size-6 shrink-0 accent-leaf" />
             <span><strong>Show my photo and name on the group's public page.</strong> If you leave this off, only people you give the proof's link to can see it.</span>
           </label>
+          <p>Did you do this with others? Send it once. On the next page you get a link they can use to add their names.</p>
           <p className="text-sm text-soft">Your certificate will say {me?.name}. Location and camera details are removed from the photo. Keep the original: it can prove later that the photo is yours.</p>
         </Form>
       </div>

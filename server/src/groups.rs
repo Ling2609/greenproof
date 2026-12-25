@@ -121,7 +121,10 @@ pub async fn edit(
 const DRIVE: &str = "SELECT d.id, d.title, d.about, d.unit, d.goal, d.starts_on, d.ends_on,
   coalesce((SELECT sum(amount) FROM proofs WHERE drive_id = d.id AND status = 'approved'), 0),
   (SELECT count(*) FROM proofs WHERE drive_id = d.id AND status = 'approved'),
-  (SELECT count(DISTINCT coalesce(user_id, -id)) FROM proofs WHERE drive_id = d.id AND status = 'approved')
+  (SELECT count(*) FROM (
+    SELECT coalesce(user_id, 'proof ' || id) FROM proofs WHERE drive_id = d.id AND status = 'approved'
+    UNION SELECT coalesce(t.user_id, 'team ' || t.id) FROM team t JOIN proofs p ON p.id = t.proof_id
+      WHERE p.drive_id = d.id AND p.status = 'approved'))
   FROM drives d";
 
 fn drive_json(r: &Row) -> rusqlite::Result<Value> {
@@ -136,7 +139,8 @@ fn drive_json(r: &Row) -> rusqlite::Result<Value> {
 /// Approved proofs whose owner agreed to show them on the group's page.
 fn wall(c: &Connection, which: &str, id: i64) -> rusqlite::Result<Vec<Value>> {
     c.prepare(&format!(
-        "SELECT p.code, p.person_name, p.amount, d.unit, p.done_on, d.title
+        "SELECT p.code, p.person_name, p.amount, d.unit, p.done_on, d.title,
+           (SELECT count(*) FROM team WHERE proof_id = p.id)
          FROM proofs p JOIN drives d ON d.id = p.drive_id
          WHERE {which} = ? AND p.status = 'approved' AND p.is_public = 1 AND p.has_photo = 1
          ORDER BY p.reviewed_at DESC, p.id DESC LIMIT 60"
@@ -146,6 +150,8 @@ fn wall(c: &Connection, which: &str, id: i64) -> rusqlite::Result<Vec<Value>> {
             "code": r.get::<_, String>(0)?, "name": r.get::<_, Option<String>>(1)?,
             "amount": r.get::<_, f64>(2)?, "unit": r.get::<_, String>(3)?,
             "done_on": r.get::<_, String>(4)?, "drive": r.get::<_, String>(5)?,
+            // Only the person who sent it chose to be shown here, so the others are just counted.
+            "others": r.get::<_, i64>(6)?,
         }))
     })?
     .collect()
@@ -458,11 +464,17 @@ pub fn erase(app: &App, slug: &str) -> Res<()> {
 
 /// Who did how much, biggest first. Proof whose owner took their name off it is
 /// added up in one line without a name, even if their account still exists.
+/// A team's amount is shared out equally, so the list adds up to the total.
 fn by_person(c: &Connection, drive: i64) -> rusqlite::Result<Vec<Value>> {
     c.prepare(
-        "SELECT u.name, sum(p.amount), count(*) FROM proofs p
-         LEFT JOIN users u ON u.id = p.user_id AND p.person_name IS NOT NULL
-         WHERE p.drive_id = ? AND p.status = 'approved'
+        "WITH done AS (
+           SELECT id, user_id, person_name,
+             amount / (1 + (SELECT count(*) FROM team WHERE proof_id = proofs.id)) AS share
+           FROM proofs WHERE drive_id = ? AND status = 'approved'),
+         parts AS (
+           SELECT id, share, iif(person_name IS NULL, NULL, user_id) AS who FROM done
+           UNION ALL SELECT done.id, share, team.user_id FROM team JOIN done ON done.id = team.proof_id)
+         SELECT u.name, sum(share), count(DISTINCT parts.id) FROM parts LEFT JOIN users u ON u.id = who
          GROUP BY u.id ORDER BY u.id IS NULL, 2 DESC, u.name",
     )?
     .query_map([drive], |r| {
@@ -513,19 +525,20 @@ pub async fn export(
     let db = app.db();
     let id = organised(&db, &slug, &u)?;
     let mut csv = String::from(
-        "\u{feff}Code,Drive,Name,Amount,Unit,Done on,Status,Sent (UTC),Checked (UTC),Checked by,Note,Amount sent\r\n",
+        "\u{feff}Code,Drive,Name,Amount,Unit,Done on,Status,Sent (UTC),Checked (UTC),Checked by,Note,Amount sent,Team\r\n",
     );
     let mut q = db.prepare(
         "SELECT p.code, d.title, coalesce(p.person_name, ''), p.amount, d.unit, p.done_on, p.status,
            p.sent_at, coalesce(p.reviewed_at, ''), coalesce(r.name, ''), p.note,
-           coalesce(p.claimed, p.amount)
+           coalesce(p.claimed, p.amount),
+           coalesce((SELECT group_concat(name, '; ') FROM team WHERE proof_id = p.id), '')
          FROM proofs p JOIN drives d ON d.id = p.drive_id LEFT JOIN users r ON r.id = p.reviewer_id
          WHERE d.group_id = ? ORDER BY p.sent_at",
     )?;
     let mut rows = q.query([id])?;
     while let Some(r) = rows.next()? {
         let mut line = Vec::new();
-        for i in 0..12 {
+        for i in 0..13 {
             line.push(if i == 3 || i == 11 {
                 r.get::<_, f64>(i)?.to_string()
             } else {

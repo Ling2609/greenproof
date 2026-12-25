@@ -10,6 +10,7 @@ import { GroupPage, NewGroup } from './pages/Group'
 import { DrivePage, EditDrive, NewDrive, Poster, SendProof } from './pages/Drive'
 import Review from './pages/Review'
 import ProofPage from './pages/Proof'
+import JoinTeam from './pages/Team'
 import RecordPage from './pages/Record'
 import Summary from './pages/Summary'
 import Privacy from './pages/Privacy'
@@ -86,6 +87,7 @@ export default function App() {
             <Route path="/summary" element={<SignedIn><Summary /></SignedIn>} />
             <Route path="/review" element={<SignedIn><Review /></SignedIn>} />
             <Route path="/p/:code" element={<ProofPage />} />
+            <Route path="/p/:code/team" element={<SignedIn><JoinTeam /></SignedIn>} />
             <Route path="/record" element={<RecordPage />} />
             <Route path="/privacy" element={<Privacy />} />
             <Route path="*" element={<Failed error={new ApiError(404, '')} again={() => {}} />} />
