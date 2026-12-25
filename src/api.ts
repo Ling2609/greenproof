@@ -8,12 +8,13 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function api<T = unknown>(path: string, method = 'GET', body?: unknown, seconds?: number): Promise<T> {
   let res: Response
   try {
     res = await fetch('/api' + path, {
       method,
       headers: body === undefined || body instanceof FormData ? undefined : { 'content-type': 'application/json' },
+      signal: seconds ? AbortSignal.timeout(seconds * 1000) : undefined,
       body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
     })
   } catch {
@@ -42,12 +43,14 @@ export function useLoad<T>(path: string) {
   )
   useEffect(() => {
     let on = true
-    api<T>(path).then(
-      (data) => on && set({ path, data }),
-      (error) => on && set({ path, error }),
-    )
+    const show = (data: T) => on && set({ path, data })
+    api<T>(path).then(show, (error) => on && set({ path, error }))
+    // Someone else may have changed it while this tab was in the background.
+    const back = () => api<T>(path).then(show, () => {})
+    addEventListener('focus', back)
     return () => {
       on = false
+      removeEventListener('focus', back)
     }
   }, [path])
   return state.path === path ? { ...state, again } : { path, again, data: undefined, error: undefined }
@@ -72,7 +75,7 @@ export type Drive = {
   proofs: number
   people: number
 }
-export type WallItem = { code: string; name: string | null; amount: number; unit: string; done_on: string; drive: string }
+export type WallItem = { code: string; name: string | null; amount: number; unit: string; done_on: string; drive: string; others: number }
 export type Member = { id: number; name: string; email: string; role: Role; you: boolean }
 export type Group = {
   slug: string
@@ -84,7 +87,8 @@ export type Group = {
   join_code?: string
   members?: Member[]
 }
-export type DrivePage = Drive & { group: { slug: string; name: string }; role: Role; wall: WallItem[]; join_code?: string }
+export type DrivePage = Drive & { group: { slug: string; name: string }; role: Role; wall: WallItem[]; join_code?: string; by_person?: { name: string | null; email: string | null; amount: number; proofs: number }[]; can_delete?: boolean; checked?: Checked[] }
+export type Checked = { code: string; name: string | null; amount: number; status: Status; done_on: string; others: number }
 export type Status = 'pending' | 'approved' | 'rejected' | 'revoked'
 export type MyProof = {
   code: string
@@ -99,10 +103,18 @@ export type MyProof = {
   /** What the member sent, if the organiser approved a different amount. */
   claimed: number | null
   has_photo: boolean
+  /** Your own name as it is on this proof. */
   name: string | null
+  /** False if someone else sent it and you were part of the team. */
+  sender: boolean
+  sent_by: string | null
+  people: number
+  /** The proof that was sent in place of this rejected one. */
+  next: string | null
 }
 export type LookAt =
   | { kind: 'date'; taken_on: string }
+  | { kind: 'unchanged' }
   | { kind: 'same' | 'alike'; code: string; name: string | null; drive: string }
 export type Waiting = {
   code: string
@@ -113,8 +125,11 @@ export type Waiting = {
   done_on: string
   taken_on: string | null
   drive: string
+  drive_id: number
   group: string
+  has_before: boolean
   yours: boolean
+  team: { id: number; name: string | null; email: string | null }[]
   look_at: LookAt[]
 }
 export type Proof = {
@@ -129,6 +144,9 @@ export type Proof = {
   has_photo: boolean
   photo_sha: string
   copy_sha: string
+  /** Only if they also sent a photo from before the work. */
+  before_sha: string | null
+  before_copy: string | null
   review_note: string
   /** What the member sent, if the organiser approved a different amount. */
   claimed: number | null
@@ -137,8 +155,12 @@ export type Proof = {
   drive: { id: number; title: string }
   group: { slug: string; name: string }
   is_public: boolean
+  /** The proof that was sent in place of this rejected one. */
+  next: string | null
   yours: boolean
   organiser: boolean
+  /** People besides the sender. One who took their name off has none. */
+  team: { id: number; name: string | null; salt: string | null; email: string | null; you: boolean }[]
   ref: string
 }
 export type Entry = { seq: number; prev: string; body: string; hash: string }
@@ -157,5 +179,8 @@ export const today = (plus = 0) => {
   d.setDate(d.getDate() + plus)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+export const span = (from: string, to: string) => (from === to ? day(from) : `${day(from)} to ${day(to)}`)
+export const others = (n: number) => (n === 1 ? '1 other' : `${n} others`)
+export const list = (names: string[]) => new Intl.ListFormat('en-GB').format(names)
 export const spaced = (code: string) => code.replace(/(.{4})(?=.)/g, '$1-')
-export const photo = (code: string, size: 'full' | 'thumb') => `/api/proofs/${code}/photo/${size}`
+export const photo = (code: string, size: 'full' | 'thumb' | 'before') => `/api/proofs/${code}/photo/${size}`

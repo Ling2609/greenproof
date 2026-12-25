@@ -1,15 +1,18 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, useLoad, type Site } from '../api'
-import { useMe } from '../me'
-import { clearSaved } from '../outbox'
+import { api, message, useLoad, type Site } from '../api'
+import { teamToReturnTo, useMe } from '../me'
+import { StillHere } from '../Offline'
+import { clearSaved, dropAll, kept } from '../outbox'
 import { Form, Input, Problem, Said, Title, Wait } from '../ui'
 
 /** Only ever sends people to a page on this site. */
 function useNext() {
   const [q] = useSearchParams()
   const next = q.get('next') ?? '/'
-  return /^\/(?![/\\])/.test(next) ? next : '/'
+  // The address bar drops tabs and line breaks, so the finished address is what counts.
+  const to = URL.canParse(next, location.origin) ? new URL(next, location.origin) : null
+  return to?.origin === location.origin && next.startsWith('/') ? to.pathname + to.search : '/'
 }
 const keep = (next: string) => (next === '/' ? '' : `?next=${encodeURIComponent(next)}`)
 
@@ -22,6 +25,7 @@ export function SignIn() {
     <div className="page-narrow">
       <Title>Sign in</Title>
       <h1>Sign in</h1>
+      <div className="mt-4 empty:hidden"><StillHere /></div>
       <div className="sheet mt-6">
         <Form
           button="Sign in"
@@ -154,7 +158,7 @@ export function Join() {
         {me ? (
           <Form button="Join" busy="Joining…" onSend={async () => {
             await api(`/join/${code}`, 'POST', {})
-            go(there)
+            go(teamToReturnTo() ?? there)
           }}>{null}</Form>
         ) : (
           <div className="flex flex-wrap gap-3">
@@ -173,24 +177,35 @@ export function Account() {
   const { data: site } = useLoad<Site>('/site')
   const [saved, setSaved] = useState('')
   const [round, setRound] = useState(0)
+  const [problem, setProblem] = useState('')
   if (!me) return <Wait />
+  async function signOut() {
+    const n = (await kept(me!.email)).length
+    if (n && !confirm(`${n === 1 ? '1 proof is' : `${n} proofs are`} still waiting on this device and won't be sent until you sign in here again. Sign out anyway?`)) return
+    try {
+      await api('/signout', 'POST', {})
+    } catch (e) {
+      return setProblem(`You're still signed in. ${message(e)}`)
+    }
+    await clearSaved()
+    // Off this page first, or it would ask them to sign in again.
+    go('/')
+    await refresh()
+  }
   return (
     <div className="page-narrow space-y-6">
       <Title>Account</Title>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1>Account</h1>
-        <button className="btn-quiet" onClick={async () => {
-          await api('/signout', 'POST', {})
-          await clearSaved()
-          await refresh()
-          go('/')
-        }}>Sign out</button>
+        <button className="btn-quiet" onClick={signOut}>Sign out</button>
       </div>
+      {problem && <Problem>{problem}</Problem>}
       <p>Signed in as {me.email}</p>
       <Said>{saved}</Said>
       <section className="sheet">
         <h2 className="mb-4">Name</h2>
         <Form button="Save name" onSend={async (f) => {
+          setSaved('')
           await api('/me', 'PATCH', { name: f.get('name') })
           await refresh()
           setSaved('Name saved.')
@@ -201,6 +216,7 @@ export function Account() {
       <section className="sheet">
         <h2 className="mb-4">Password</h2>
         <Form key={round} button="Change password" onSend={async (f) => {
+          setSaved('')
           await api('/me', 'PATCH', { current: f.get('current'), password: f.get('password') })
           setSaved('Password changed. Your other devices are signed out.')
           setRound(round + 1)
@@ -214,6 +230,7 @@ export function Account() {
           <h2 className="mb-3">Emails</h2>
           <p className="mb-4">{me.notify ? 'You get an email when your proof is checked, and when proof starts waiting in a group you organise.' : 'Get an email when your proof is checked, and when proof starts waiting in a group you organise.'}</p>
           <Form look="btn-quiet" button={me.notify ? 'Turn emails off' : 'Turn emails on'} onSend={async () => {
+            setSaved('')
             await api('/me/notify', 'POST', { on: !me.notify })
             await refresh()
             setSaved(me.notify ? 'Emails are off.' : `Almost done. Open the link we sent to ${me.email}.`)
@@ -225,10 +242,11 @@ export function Account() {
         <div className="mt-4 space-y-4">
           <p>This deletes your account, your photos and your name from every proof, and your certificates stop showing who earned them. Amounts already approved still count in your groups' totals. It can't be undone.</p>
           <Form look="btn-stop" button="Delete my account" busy="Deleting…" onSend={async (f) => {
+            setSaved('')
             await api('/me/delete', 'POST', { password: f.get('password') })
-            await clearSaved()
+            await Promise.all([clearSaved(), dropAll(me.email)])
+            go('/', { state: { said: 'Your account was deleted.' } })
             await refresh()
-            go('/')
           }}>
             <Input label="Your password" name="password" type="password" autoComplete="current-password" required />
           </Form>

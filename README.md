@@ -27,13 +27,15 @@ command after changing the server.
 
 1. Someone starts a **group** and shares its invite link.
 2. An organiser starts a **drive**: one thing to count (trees, kg of litter), with dates, a goal, and what the photo should show.
-3. A member sends a **proof**: a photo, an amount and the day.
+3. A member sends a **proof**: a photo, an amount and the day. They can add a photo from before the work too.
+   People who worked together share one proof: whoever sent it passes on a link, and the others add their own names.
 4. A *different* organiser reviews it. GreenProof points out photos that match or resemble another one in the group, and
    photos whose stored date doesn't fit. The organiser can correct the amount, approve, or reject with a reason.
 5. Approving writes an entry to the **public record**.
 
 For the day itself, a drive has a printable poster: scanning its QR code signs people up and opens the form for that
-drive. Members can print a summary of everything they had approved, and organisers a report of a drive.
+drive. Members can print a summary of everything they had approved, and organisers a report of a drive, with or without the
+list of who did how much. **Run it again** copies a drive for the next time.
 
 No signal at the site? The website opens without a connection once someone has signed in on that phone, and proof waits
 there until it can be sent.

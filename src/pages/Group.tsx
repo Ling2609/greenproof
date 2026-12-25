@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, day, message, today, useLoad, type Drive, type Group, type Member } from '../api'
 import { useMe } from '../me'
-import { Area, Confirm, Failed, Form, Input, Problem, Progress, Title, Wait, Wall } from '../ui'
+import { Area, Confirm, Failed, Form, Input, Problem, Progress, Said, Title, Wait, Wall } from '../ui'
 
 export function NewGroup() {
   const go = useNavigate()
@@ -84,7 +84,7 @@ function Drives({ list, role }: { list: Drive[]; role: Group['role'] }) {
             <div>
               <h3 className="text-xl"><Link className="hover:underline" to={`/d/${d.id}`}>{d.title}</Link></h3>
               <p className="text-soft">{soon ? `Starts ${day(d.starts_on)}` : `${done ? 'Ended' : 'Until'} ${day(d.ends_on)}`}</p>
-              {role && !soon && <Link className="link mt-2 inline-block" to={`/d/${d.id}/send`}>Send proof</Link>}
+              {role && !soon && <Link className="link mt-1 inline-flex min-h-11 items-center" to={`/d/${d.id}/send`}>Send proof</Link>}
             </div>
             <Progress total={d.total} goal={d.goal} unit={d.unit} />
           </li>
@@ -107,6 +107,7 @@ function Leave({ g }: { g: Group }) {
 function Manage({ g, again }: { g: Group; again: () => Promise<void> }) {
   const go = useNavigate()
   const [copied, setCopied] = useState(false)
+  const [saved, setSaved] = useState('')
   const invite = `${location.origin}/join/${g.join_code}`
   const organisers = g.members!.filter((m) => m.role === 'organiser').length
   return (
@@ -143,9 +144,12 @@ function Manage({ g, again }: { g: Group; again: () => Promise<void> }) {
         <summary className="cursor-pointer text-lg font-extrabold">Edit name and description</summary>
         <div className="mt-4">
           <Form button="Save changes" onSend={async (f) => {
+            setSaved('')
             await api(`/groups/${g.slug}`, 'PATCH', Object.fromEntries(f))
             await again()
+            setSaved('Saved.')
           }}><Fields g={g} /></Form>
+          <Said>{saved}</Said>
         </div>
       </details>
       <details className="sheet">
@@ -184,11 +188,14 @@ function Person({ m, g, again }: { m: Member; g: Group; again: () => Promise<voi
           <p className="text-sm text-soft">{m.email}</p>
         </div>
         <label className="sr-only" htmlFor={`role${m.id}`}>Role for {m.name}</label>
-        <select id={`role${m.id}`} className="field w-auto" value={m.role!} onChange={(e) => act('PATCH', { role: e.target.value })}>
+        <select id={`role${m.id}`} className="field w-auto" value={m.role!} onChange={(e) => {
+          if (m.you && !confirm("You won't be able to run this group any more unless another organiser makes you one again. Go on?")) return
+          act('PATCH', { role: e.target.value })
+        }}>
           <option value="member">Member</option>
           <option value="organiser">Organiser</option>
         </select>
-        {!m.you && <Confirm look="link min-h-11" label="Remove" question={`Remove ${m.name} from the group? Proof they already sent stays.`} yes="Remove" run={() => act('DELETE')} />}
+        {!m.you && <Confirm look="link min-h-11" label="Remove" question={`Remove ${m.name} from the group? Proof they already sent stays. They can come back with the invite link, so make a new one if they shouldn't.`} yes="Remove" run={() => act('DELETE')} />}
       </div>
       {error && <div className="mt-2"><Problem>{error}</Problem></div>}
     </li>

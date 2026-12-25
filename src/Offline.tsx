@@ -21,6 +21,7 @@ export function Offline() {
     if (!slugs || !navigator.serviceWorker?.controller) return
     const get = <T,>(path: string) => api<T>(path).catch(() => null)
     const ready = async () => {
+      await get('/my/proofs')
       const today = new Date().toISOString().slice(0, 10)
       for (const s of slugs.split(',').slice(0, 5)) {
         const g = await get<Group>(`/groups/${s}`)
@@ -41,11 +42,14 @@ export function Offline() {
 export function Outbox({ sent }: { sent: () => void }) {
   const { me } = useMe()
   const [list, setList] = useState<Kept[]>([])
+  const [note, setNote] = useState('')
   const email = me?.email ?? ''
   const refresh = useCallback(() => kept(email).then(setList), [email])
   const send = useCallback(
     async (again?: number) => {
+      if (again) setNote('Trying…')
       if (await sendKept(email, again)) sent()
+      if (again) setNote((await kept(email)).some((k) => k.id === again && !k.error) ? "Still no connection. It stays here, and you can try again later." : '')
     },
     [email, sent],
   )
@@ -66,7 +70,8 @@ export function Outbox({ sent }: { sent: () => void }) {
   return (
     <section className="mt-6 rounded-lg bg-tag-2 p-5">
       <h2>{list.length === 1 ? '1 proof is' : `${list.length} proofs are`} still on this device</h2>
-      <p className="mt-1">{list.some((k) => !k.error) ? "It sends by itself when there's a connection and this page is open. Don't clear your browser data before then." : 'It could not be sent.'}</p>
+      <p className="mt-1">{list.some((k) => !k.error) ? "It sends by itself when there's a connection and this page is open. Don't clear your browser data before then." : `${list.length === 1 ? 'It' : 'They'} could not be sent. The reason is below.`}</p>
+      <p role="status" className="mt-2 font-bold empty:hidden">{note}</p>
       <ul className="mt-3 divide-y-2 divide-tag">
         {list.map((k) => {
           const f = Object.fromEntries(k.fields)
@@ -84,5 +89,19 @@ export function Outbox({ sent }: { sent: () => void }) {
         })}
       </ul>
     </section>
+  )
+}
+
+/** For someone who was signed out while proof was still waiting here. */
+export function StillHere() {
+  const [n, setN] = useState(0)
+  useEffect(() => {
+    kept().then((k) => setN(k.length))
+  }, [])
+  if (!n) return null
+  return (
+    <p className="rounded-lg bg-tag-2 px-5 pt-4 pb-3 text-ink" role="status">
+      <strong>{n === 1 ? '1 proof is' : `${n} proofs are`} still waiting on this device.</strong> Sign in with the account that made {n === 1 ? 'it' : 'them'} and {n === 1 ? 'it gets' : 'they get'} sent.
+    </p>
   )
 }

@@ -16,6 +16,7 @@ const PASSWORD: &str = "greenproof-demo";
 const MANGROVE: &[u8] = include_bytes!("../demo/mangrove.jpg");
 const SEEDLINGS: &[u8] = include_bytes!("../demo/seedlings.jpg");
 const RIVER: &[u8] = include_bytes!("../demo/river.jpg");
+const RIVER_BEFORE: &[u8] = include_bytes!("../demo/river-before.jpg");
 const BAGS: &[u8] = include_bytes!("../demo/bags.jpg");
 const OIL: &[u8] = include_bytes!("../demo/oil.jpg");
 const JARS: &[u8] = include_bytes!("../demo/jars.jpg");
@@ -119,12 +120,16 @@ fn build(app: &App) -> Result<(), crate::error::Fail> {
             note: note.into(),
             done_on: day(ago),
             is_public: public,
+            again: None,
+            key: None,
         };
-        save(app, u, d, claim, photo::read(img)?)
+        let before = (img == RIVER).then(|| photo::read(RIVER_BEFORE)).transpose()?;
+        save(app, u, d, claim, photo::read(img)?, before)
     };
     let yes = || Verdict {
         note: String::new(),
         amount: None,
+        team: Vec::new(),
     };
     for (u, d, n, note, ago, public, img) in [
         (
@@ -166,7 +171,17 @@ fn build(app: &App) -> Result<(), crate::error::Fail> {
         ),
     ] {
         let c = send(u, d, n, note, ago, public, img)?;
-        decide(app, &nadia, &c, "approve", yes())?;
+        if img == SEEDLINGS {
+            app.db().execute(
+                "INSERT INTO team (proof_id, user_id, name, salt) SELECT id, ?, ?, ? FROM proofs WHERE code = ?",
+                params![hafiz.id, hafiz.name, crate::util::token(), c],
+            )?;
+        }
+        let team = {
+            let db = app.db();
+            crate::team::ids(&db, crate::proofs::find(&db, &c)?.id)?
+        };
+        decide(app, &nadia, &c, "approve", Verdict { team, ..yes() })?;
     }
     let c = send(&wei, river, 90.0, "Six bags.", 6, false, BAGS)?;
     decide(
@@ -177,6 +192,7 @@ fn build(app: &App) -> Result<(), crate::error::Fail> {
         Verdict {
             note: "The scale isn't in the photo. Can you send the one from the sorting table?".into(),
             amount: None,
+            team: Vec::new(),
         },
     )?;
     send(

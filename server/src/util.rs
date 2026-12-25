@@ -19,7 +19,10 @@ pub fn in_seconds(s: i64) -> String {
 }
 
 pub fn parse_date(s: &str) -> Option<Date> {
-    Date::parse(s, format_description!("[year]-[month]-[day]")).ok()
+    let plain = s.len() == 10 && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    Date::parse(s, format_description!("[year]-[month]-[day]"))
+        .ok()
+        .filter(|d| plain && (1970..=9999).contains(&d.year()))
 }
 
 /// The latest calendar date anywhere on Earth right now, so nobody east of UTC
@@ -52,13 +55,41 @@ pub fn tidy_code(s: &str) -> String {
         .collect()
 }
 
-/// Trims, drops control characters, and checks length in characters.
+/// Characters that show nothing, or that turn the text around them backwards.
+/// The joiners U+200C and U+200D stay, because emoji and some scripts need them.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
+            | '\u{feff}' | '\u{00ad}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}')
+}
+
+/// One line, such as a name: checks its length in characters.
 pub fn text(label: &str, s: &str, min: usize, max: usize) -> Res<String> {
     let s: String = s
-        .trim()
         .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !unseen(*c))
         .collect();
+    fits(
+        label,
+        s.split_whitespace().collect::<Vec<_>>().join(" "),
+        min,
+        max,
+    )
+}
+
+/// The same for longer writing, which may have several lines.
+pub fn long_text(label: &str, s: &str, min: usize, max: usize) -> Res<String> {
+    let s: String = s.chars().filter(|c| *c == '\n' || !unseen(*c)).collect();
+    fits(label, s.trim().into(), min, max)
+}
+
+fn fits(label: &str, s: String, min: usize, max: usize) -> Res<String> {
+    let s = if s.chars().all(|c| matches!(c, '\u{200c}' | '\u{200d}')) {
+        String::new()
+    } else {
+        s
+    };
     let n = s.chars().count();
     if n < min {
         return Err(bad(if min == 1 {
@@ -106,5 +137,26 @@ mod tests {
         assert_eq!(text("Name", " 林伟玲 ", 1, 3).unwrap(), "林伟玲");
         assert!(text("Name", "  ", 1, 3).is_err());
         assert!(text("Name", "abcd", 1, 3).is_err());
+    }
+
+    #[test]
+    fn text_shows_what_it_says() {
+        assert_eq!(text("Name", "Wei\n\n  Jie\u{202e}", 1, 9).unwrap(), "Wei Jie");
+        assert!(text("Name", "\u{200b}\u{3164}\u{200d}", 1, 9).is_err());
+        assert_eq!(long_text("Note", " a\nb ", 0, 9).unwrap(), "a\nb");
+    }
+
+    #[test]
+    fn dates_are_plain() {
+        assert!(parse_date("2026-02-28").is_some());
+        for d in [
+            "2026-02-30",
+            "-2026-01-01",
+            "+2026-01-01",
+            "0000-01-01",
+            "2026-1-1",
+        ] {
+            assert!(parse_date(d).is_none(), "{d}");
+        }
     }
 }

@@ -34,29 +34,62 @@ pub fn read(data: &[u8]) -> Res<Photo> {
     limits.max_image_height = Some(16_000);
     limits.max_alloc = Some(320 << 20);
     reader.limits(limits);
+    if data.starts_with(&[0xFF, 0xD8]) && !whole_jpeg(data) {
+        return Err(bad(
+            "Part of that photo is missing. Choose it again, or take a new one.",
+        ));
+    }
     let mut decoder = reader.into_decoder().map_err(|_| unreadable())?;
+    let (w, h) = decoder.dimensions();
+    if w as u64 * h as u64 > 64_000_000 {
+        return Err(bad(
+            "That photo is over 64 megapixels. Take it at a normal size, or choose a smaller one.",
+        ));
+    }
     let turn = decoder.orientation().map_err(|_| unreadable())?;
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|_| unreadable())?;
-    img.apply_orientation(turn);
+    let img = DynamicImage::from_decoder(decoder).map_err(|_| unreadable())?;
     if img.width() < 200 || img.height() < 200 {
         return Err(bad(
             "That photo is too small to check. It needs to be at least 200 pixels on each side.",
         ));
     }
-    let full = jpeg(&shrink(&img, 1600), 84)?;
+    // Smaller first, then turned: turning needs a second copy in memory.
+    let mut img = shrink(img, 1600);
+    img.apply_orientation(turn);
+    let full = jpeg(&img, 84)?;
     Ok(Photo {
         photo_sha: sha256(data),
         copy_sha: sha256(&full),
         look: look(&img),
         taken_on: taken_on(data),
-        thumb: jpeg(&shrink(&img, 480), 78)?,
+        thumb: jpeg(&shrink(img, 480), 78)?,
         full,
     })
 }
 
-fn shrink(img: &DynamicImage, side: u32) -> DynamicImage {
+/// Is the end there? The decoder fills in whatever is missing with grey. A small
+/// preview inside the file has an end of its own, so only the main picture counts.
+fn whole_jpeg(d: &[u8]) -> bool {
+    let mut at = 2;
+    while at + 4 <= d.len() && d[at] == 0xFF {
+        let picture = d[at + 1] == 0xDA;
+        at += if d[at + 1] == 0xFF {
+            1
+        } else {
+            2 + u16::from_be_bytes([d[at + 2], d[at + 3]]) as usize
+        };
+        if picture {
+            return d
+                .get(at..)
+                .is_some_and(|rest| rest.windows(2).any(|w| w == [0xFF, 0xD9]));
+        }
+    }
+    false
+}
+
+fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
     if img.width().max(img.height()) <= side {
-        img.clone()
+        img
     } else {
         img.resize(side, side, FilterType::Triangle)
     }

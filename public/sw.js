@@ -40,7 +40,9 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(
       fetch(request).then(
         (res) => {
-          if (res.ok) e.waitUntil(saveSite(res.clone()).catch(() => {}))
+          // Pages that get shared carry their own title and photo, so those aren't the copy to keep.
+          const own = /^\/[pdg]\//.test(url.pathname)
+          if (res.ok) e.waitUntil((own ? fetch(PAGE) : Promise.resolve(res.clone())).then(saveSite).catch(() => {}))
           return res
         },
         () => caches.match(PAGE).then((r) => r ?? Response.error()),

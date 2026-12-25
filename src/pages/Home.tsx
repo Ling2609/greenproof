@@ -1,9 +1,8 @@
-import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { day, num, useLoad, type MyProof } from '../api'
+import { Link, useLocation } from 'react-router-dom'
+import { day, num, others, useLoad, type MyProof } from '../api'
 import { useMe } from '../me'
-import { Outbox } from '../Offline'
-import { Changed, Failed, Thumb, Title, Wait } from '../ui'
+import { Outbox, StillHere } from '../Offline'
+import { Changed, CodeBox, Failed, Said, Thumb, Title, Wait } from '../ui'
 
 export default function Home() {
   const { me } = useMe()
@@ -26,16 +25,11 @@ const Seedling = ({ className }: { className: string }) => (
 )
 
 function Welcome() {
-  const go = useNavigate()
-  const [code, setCode] = useState('')
-  function look(e: FormEvent) {
-    e.preventDefault()
-    const c = code.replace(/[^a-z0-9]/gi, '')
-    if (c) go(`/p/${c}`)
-  }
+  const said = useLocation().state?.said as string | undefined
   return (
     <>
       <Title>GreenProof</Title>
+      <div className="mx-auto max-w-5xl space-y-3 px-4 py-4 empty:hidden sm:px-6"><StillHere />{said && <Said>{said}</Said>}</div>
       <section className="bg-leaf text-white">
         <div className="mx-auto max-w-5xl px-4 pt-10 pb-10 sm:px-6 sm:pt-16">
           <h1 className="max-w-3xl text-[clamp(2.4rem,1.5rem+4.4vw,4.4rem)]">You planted the trees. Now prove it.</h1>
@@ -67,11 +61,7 @@ function Welcome() {
         <div>
           <h2>Check a proof</h2>
           <p className="mt-2">Type the 12-character code from a printed certificate, or scan its QR code.</p>
-          <form onSubmit={look} className="mt-4 flex gap-2">
-            <label className="sr-only" htmlFor="code">Proof code</label>
-            <input id="code" className="field uppercase placeholder:text-soft" placeholder="XXXX-XXXX-XXXX" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} />
-            <button className="btn">Check</button>
-          </form>
+          <CodeBox />
         </div>
         <div>
           <h2>Why people can trust it</h2>
@@ -99,7 +89,16 @@ function Mine() {
     return (
       <>
         <div className="page-narrow pb-0"><Outbox sent={again} /></div>
-        <Failed error={error} again={again} />
+        {error.status === 0 ? (
+          <div className="page-narrow space-y-4">
+            <Title>My proof</Title>
+            <h1>My proof</h1>
+            <p>There's no connection, so your list can't be shown yet. You can still send proof from a drive you've opened before.</p>
+            <button className="btn-quiet" onClick={again}>Try again</button>
+          </div>
+        ) : (
+          <Failed error={error} again={again} />
+        )}
       </>
     )
   if (!data || !me) return <Wait />
@@ -125,22 +124,27 @@ function Mine() {
         ) : (
           <ul className="mt-6 space-y-3">
             {data.map((p) => (
-              <li key={p.code} className="flex gap-4 rounded-lg bg-white p-3">
+              <li key={p.code} className="relative flex gap-4 rounded-lg bg-white p-3">
                 {p.has_photo ? (
                   <Thumb code={p.code} className="size-24 shrink-0" />
                 ) : (
                   <span className="grid size-24 shrink-0 place-items-center rounded-md bg-mist text-center text-sm text-soft">Photo deleted</span>
                 )}
                 <div className="min-w-0 pt-1">
-                  <Link to={`/p/${p.code}`} className="link text-lg">{num(p.amount)} {p.unit}</Link>
+                  <Link to={`/p/${p.code}`} className="link text-lg after:absolute after:inset-0">{num(p.amount)} {p.unit}</Link>
                   <p className="leading-snug">{p.drive}, {day(p.done_on)}</p>
+                  {!p.sender && <p className="leading-snug">{p.sent_by ? `Sent by ${p.sent_by}` : 'Sent by someone on your team'}</p>}
+                  {p.sender && p.people > 1 && <p className="leading-snug">With {others(p.people - 1)}</p>}
                   <p className={`mt-1 font-bold ${p.status === 'approved' ? 'text-leaf-2' : p.status === 'pending' ? 'text-soft' : 'text-stop'}`}>{says[p.status]}</p>
                   {p.status === 'approved' ? (
                     p.claimed !== null && <p className="leading-snug"><Changed claimed={p.claimed} amount={p.amount} note={p.review_note} /></p>
                   ) : (
                     p.review_note && <p className="leading-snug">“{p.review_note}”</p>
                   )}
-                  {p.status === 'rejected' && <Link className="link" to={`/d/${p.drive_id}/send`}>Send a new photo</Link>}
+                  {p.status === 'rejected' && p.sender && (p.next
+                    ? <Link className="link relative z-1 inline-flex min-h-11 items-center" to={`/p/${p.next}`}>Sent again. See the new one</Link>
+                    : <Link className="link relative z-1 inline-flex min-h-11 items-center" to={`/d/${p.drive_id}/send?again=${p.code}`}>Send it again</Link>)}
+                  {p.status === 'rejected' && !p.sender && <p className="text-sm">{p.sent_by ?? 'Whoever sent it'} can send it again, and you stay on it.</p>}
                 </div>
               </li>
             ))}
@@ -159,7 +163,10 @@ function Mine() {
             </li>
           ))}
         </ul>
-        {(me.groups.length > 0 || data.length > 0) && <Link to="/groups/new" className="link mt-4 inline-block">Start another group</Link>}
+        {(me.groups.length > 0 || data.length > 0) && <Link to="/groups/new" className="link mt-2 inline-flex min-h-11 items-center">Start another group</Link>}
+        <h2 className="mt-8">Check a proof</h2>
+        <p className="mt-2">Type the code from a certificate or a summary.</p>
+        <CodeBox />
       </section>
     </div>
   )

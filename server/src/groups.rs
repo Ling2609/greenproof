@@ -2,7 +2,7 @@ use crate::{
     App,
     auth::{User, Visitor},
     error::{Res, bad, conflict, denied, missing},
-    util::{amount, code, now, parse_date, text, tidy_code},
+    util::{amount, code, long_text, now, parse_date, text, tidy_code},
 };
 use axum::{
     Json,
@@ -75,7 +75,7 @@ pub struct GroupForm {
 pub async fn create(State(app): State<Arc<App>>, u: User, Json(q): Json<GroupForm>) -> Res<Json<Value>> {
     app.limit(format!("group {}", u.id), 10, 60)?;
     let name = text("The group's name", &q.name, 2, 80)?;
-    let about = text("The description", &q.about, 0, 600)?;
+    let about = long_text("The description", &q.about, 0, 600)?;
     let mut db = app.db();
     if app.set.invite_only
         && db.prepare("SELECT 1 FROM groups")?.exists([])?
@@ -111,7 +111,7 @@ pub async fn edit(
         "UPDATE groups SET name = ?, about = ? WHERE id = ?",
         params![
             text("The group's name", &q.name, 2, 80)?,
-            text("The description", &q.about, 0, 600)?,
+            long_text("The description", &q.about, 0, 600)?,
             id
         ],
     )?;
@@ -121,7 +121,10 @@ pub async fn edit(
 const DRIVE: &str = "SELECT d.id, d.title, d.about, d.unit, d.goal, d.starts_on, d.ends_on,
   coalesce((SELECT sum(amount) FROM proofs WHERE drive_id = d.id AND status = 'approved'), 0),
   (SELECT count(*) FROM proofs WHERE drive_id = d.id AND status = 'approved'),
-  (SELECT count(DISTINCT coalesce(user_id, -id)) FROM proofs WHERE drive_id = d.id AND status = 'approved')
+  (SELECT count(*) FROM (
+    SELECT coalesce(user_id, 'proof ' || id) FROM proofs WHERE drive_id = d.id AND status = 'approved'
+    UNION SELECT coalesce(t.user_id, 'team ' || t.id) FROM team t JOIN proofs p ON p.id = t.proof_id
+      WHERE p.drive_id = d.id AND p.status = 'approved'))
   FROM drives d";
 
 fn drive_json(r: &Row) -> rusqlite::Result<Value> {
@@ -136,7 +139,8 @@ fn drive_json(r: &Row) -> rusqlite::Result<Value> {
 /// Approved proofs whose owner agreed to show them on the group's page.
 fn wall(c: &Connection, which: &str, id: i64) -> rusqlite::Result<Vec<Value>> {
     c.prepare(&format!(
-        "SELECT p.code, p.person_name, p.amount, d.unit, p.done_on, d.title
+        "SELECT p.code, p.person_name, p.amount, d.unit, p.done_on, d.title,
+           (SELECT count(*) FROM team WHERE proof_id = p.id)
          FROM proofs p JOIN drives d ON d.id = p.drive_id
          WHERE {which} = ? AND p.status = 'approved' AND p.is_public = 1 AND p.has_photo = 1
          ORDER BY p.reviewed_at DESC, p.id DESC LIMIT 60"
@@ -146,6 +150,8 @@ fn wall(c: &Connection, which: &str, id: i64) -> rusqlite::Result<Vec<Value>> {
             "code": r.get::<_, String>(0)?, "name": r.get::<_, Option<String>>(1)?,
             "amount": r.get::<_, f64>(2)?, "unit": r.get::<_, String>(3)?,
             "done_on": r.get::<_, String>(4)?, "drive": r.get::<_, String>(5)?,
+            // Only the person who sent it chose to be shown here, so the others are just counted.
+            "others": r.get::<_, i64>(6)?,
         }))
     })?
     .collect()
@@ -285,6 +291,7 @@ pub async fn remove_member(
         "DELETE FROM members WHERE group_id = ? AND user_id = ?",
         [id, who],
     )?;
+    crate::team::leave(&db, id, who)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -298,6 +305,7 @@ pub async fn leave(State(app): State<Arc<App>>, u: User, Path(slug): Path<String
         "DELETE FROM members WHERE group_id = ? AND user_id = ?",
         [id, u.id],
     )?;
+    crate::team::leave(&db, id, u.id)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -321,7 +329,7 @@ impl DriveForm {
         }
         Ok(DriveForm {
             title: text("The drive's name", &self.title, 2, 100)?,
-            about: text("The description", &self.about, 0, 1000)?,
+            about: long_text("The description", &self.about, 0, 1000)?,
             unit: text("What you are counting", &self.unit, 1, 30)?,
             goal: self.goal.map(amount).transpose()?,
             ..self
@@ -402,7 +410,7 @@ pub async fn remove_drive(State(app): State<Arc<App>>, u: User, Path(id): Path<i
             .exists([id])?
         {
             return Err(conflict(
-                "People already have approved proof in this drive, so it can't be deleted. Change its last day to close it.",
+                "This drive has proof that was approved or withdrawn, so it can't be deleted. Change its last day to close it.",
             ));
         }
         let codes = codes(&db, "drive_id = ?", id)?;
@@ -434,7 +442,8 @@ pub async fn remove(
         let db = app.db();
         let id = organised(&db, &slug, &u)?;
         let name: String = db.query_row("SELECT name FROM groups WHERE id = ?", [id], |r| r.get(0))?;
-        if q.name.trim() != name {
+        let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if plain(&q.name) != plain(&name) {
             return Err(bad(format!("Type the group's name exactly: {name}")));
         }
     }
@@ -450,10 +459,51 @@ pub fn erase(app: &App, slug: &str) -> Res<()> {
         let id = find(&db, slug)?;
         let codes = codes(&db, "drive_id IN (SELECT id FROM drives WHERE group_id = ?)", id)?;
         db.execute("DELETE FROM groups WHERE id = ?", [id])?;
+        crate::db::scrub(&db);
         codes
     };
     codes.iter().for_each(|c| crate::proofs::remove_files(app, c));
     Ok(())
+}
+
+/// Everything that was checked, newest first, so organisers can find any of it
+/// again. Most proof isn't on the public page.
+fn checked(c: &Connection, drive: i64) -> rusqlite::Result<Vec<Value>> {
+    c.prepare(
+        "SELECT p.code, p.person_name, p.amount, p.status, p.done_on, (SELECT count(*) FROM team WHERE proof_id = p.id)
+         FROM proofs p WHERE p.drive_id = ? AND p.status <> 'pending' ORDER BY p.reviewed_at DESC, p.id DESC",
+    )?
+    .query_map([drive], |r| {
+        Ok(json!({
+            "code": r.get::<_, String>(0)?, "name": r.get::<_, Option<String>>(1)?, "amount": r.get::<_, f64>(2)?,
+            "status": r.get::<_, String>(3)?, "done_on": r.get::<_, String>(4)?, "others": r.get::<_, i64>(5)?,
+        }))
+    })?
+    .collect()
+}
+
+/// Who did how much, biggest first. Proof whose owner took their name off it is
+/// added up in one line without a name, even if their account still exists.
+/// A team's amount is shared out equally, so the list adds up to the total.
+fn by_person(c: &Connection, drive: i64) -> rusqlite::Result<Vec<Value>> {
+    c.prepare(
+        "WITH done AS (
+           SELECT id, user_id, person_name,
+             amount / (1 + (SELECT count(*) FROM team WHERE proof_id = proofs.id)) AS share
+           FROM proofs WHERE drive_id = ? AND status = 'approved'),
+         parts AS (
+           SELECT id, share, iif(person_name IS NULL, NULL, user_id) AS who FROM done
+           UNION ALL SELECT done.id, share, team.user_id FROM team JOIN done ON done.id = team.proof_id)
+         SELECT u.name, sum(share), count(DISTINCT parts.id), u.email FROM parts LEFT JOIN users u ON u.id = who
+         GROUP BY u.id ORDER BY u.id IS NULL, 2 DESC, u.name",
+    )?
+    .query_map([drive], |r| {
+        Ok(json!({
+            "name": r.get::<_, Option<String>>(0)?, "amount": r.get::<_, f64>(1)?, "proofs": r.get::<_, i64>(2)?,
+            "email": r.get::<_, Option<String>>(3)?,
+        }))
+    })?
+    .collect()
 }
 
 pub async fn show_drive(
@@ -475,6 +525,10 @@ pub async fn show_drive(
     let role = role(&db, gid, v.as_ref())?;
     if role.as_deref() == Some("organiser") {
         d["join_code"] = json!(join);
+        d["by_person"] = by_person(&db, id)?.into();
+        let checked = checked(&db, id)?;
+        d["can_delete"] = json!(checked.iter().all(|p| p["status"] == "rejected"));
+        d["checked"] = checked.into();
     }
     d["role"] = json!(role);
     d["wall"] = wall(&db, "d.id", id)?.into();
@@ -495,19 +549,22 @@ pub async fn export(
     let db = app.db();
     let id = organised(&db, &slug, &u)?;
     let mut csv = String::from(
-        "\u{feff}Code,Drive,Name,Amount,Unit,Done on,Status,Sent (UTC),Checked (UTC),Checked by,Note,Amount sent\r\n",
+        "\u{feff}Code,Drive,Name,Amount,Unit,Done on,Status,Sent (UTC),Checked (UTC),Checked by,Note,Amount sent,Team,Email\r\n",
     );
     let mut q = db.prepare(
         "SELECT p.code, d.title, coalesce(p.person_name, ''), p.amount, d.unit, p.done_on, p.status,
            p.sent_at, coalesce(p.reviewed_at, ''), coalesce(r.name, ''), p.note,
-           coalesce(p.claimed, p.amount)
+           coalesce(p.claimed, p.amount),
+           coalesce((SELECT group_concat(name, '; ') FROM team WHERE proof_id = p.id), ''),
+           iif(p.person_name IS NULL, '', coalesce(s.email, ''))
          FROM proofs p JOIN drives d ON d.id = p.drive_id LEFT JOIN users r ON r.id = p.reviewer_id
+           LEFT JOIN users s ON s.id = p.user_id
          WHERE d.group_id = ? ORDER BY p.sent_at",
     )?;
     let mut rows = q.query([id])?;
     while let Some(r) = rows.next()? {
         let mut line = Vec::new();
-        for i in 0..12 {
+        for i in 0..14 {
             line.push(if i == 3 || i == 11 {
                 r.get::<_, f64>(i)?.to_string()
             } else {

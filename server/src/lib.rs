@@ -7,8 +7,10 @@ pub mod error;
 pub mod groups;
 pub mod mail;
 pub mod photo;
+pub mod preview;
 pub mod proofs;
 pub mod record;
+pub mod team;
 pub mod util;
 pub mod web;
 
@@ -70,7 +72,7 @@ impl App {
             photos,
             set,
             tries: Mutex::default(),
-            decoding: tokio::sync::Semaphore::new(2),
+            decoding: tokio::sync::Semaphore::new(1),
         }))
     }
 
@@ -85,6 +87,9 @@ impl App {
         let mut all = self.tries.lock().unwrap_or_else(|e| e.into_inner());
         if all.len() > 10_000 {
             all.retain(|_, v| v.last().is_some_and(|t| t.elapsed() < Duration::from_secs(3600)));
+            if all.len() > 10_000 {
+                all.clear();
+            }
         }
         let hits = all.entry(key).or_default();
         hits.retain(|t| t.elapsed() < Duration::from_secs(minutes * 60));
@@ -96,6 +101,14 @@ impl App {
         }
         hits.push(Instant::now());
         Ok(())
+    }
+
+    /// Takes back one call, so that only the ones that fail count.
+    pub fn forgive(&self, key: &str) {
+        let mut all = self.tries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hits) = all.get_mut(key) {
+            hits.pop();
+        }
     }
 }
 
